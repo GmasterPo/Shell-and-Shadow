@@ -1,5 +1,36 @@
 # Changelog
 
+## 2026-12-23 — Milestone 1 final specification pass
+
+### Added
+
+- Dedicated mobile DODGE button (multitouch pointer ownership, movement-direction roll, left of ATTACK) with PixiRenderer control drawing, keyboard fallback `K`, and tests. `InputManager.ts` exports the input layer under the spec name.
+- Weapon architecture in `weapons.ts`: `WeaponDefinitions`, `WeaponController`, `WeaponSystem`, `FiringPatternSystem` and pattern factories for single, burst, spread, radial, charge, beam and multi-projectile. Only the single-shot bolt caster is available; balance is unchanged except for the spec values below.
+- Projectile penetration field and future behavior tags (`ProjectileBehavior`, `ProjectileTraits`); `roomSim` consumes penetration per bolt.
+- `SpatialHash` broadphase, `PhysicsSystem` and `CollisionSystem` in `physics.ts`; roomSim uses the hash for projectile-vs-enemy queries.
+- Enemy AI lifecycle field `aiState` (idle, searching, pursuing, repositioning, attacking, taking_damage, stunned, dead), Fast Grunt circling at contact range, and elite-ready `EnemyModifier` / `applyEnemyModifiers`.
+- Room metadata (`RoomMetadata`): id, type, difficulty, dimensions, door locations, spawn locations, prop locations, encounter definition, secret-room compatibility fields, hazard compatibility, loot config and connectivity. `validateRoom()` checks doorways, spawns, prop overlaps and BFS reachability.
+- Destructible crates (10 HP) alongside destructible barrels; `prop-destroyed.barrel` now true only for barrels.
+- `lootEvents.ts`: centralized `LootDropEvent` with source id/type/kind, position, drop-table id, injected-RNG seed and room context; emitted for enemy kills, boss kills and broken props.
+- `combatTelemetry.ts`: local counters for damage dealt/received, shots, accuracy, kills, damage by weapon, room-clear times, dodges, deaths, prop destruction, loot events.
+- `audio.ts` `AudioManager`: synthesized WebAudio feedback for weapon fire, impacts/hits, enemy death, player hit, prop destruction and room clear; safe without WebAudio.
+- `debugTools.ts` + dev-only `?debug=1` overlay (non-production builds): FPS, entity/projectile counts, room info, player coordinates, collider list + collision rectangle overlay, AI states, targeting state, combat stats/telemetry.
+- Floating damage numbers (`effects.ts` + pooled `PixiRenderer` text), and `AnimationManager`, `Camera`, `EffectsManager`, `ProceduralAssets.ts` helper modules. Camera shake and enemy animation frames use the helpers.
+- `roomManager.ts` room lifecycle states and `runManager.ts` run lifecycle/clean restart helper. `createSeededRNG` alias in `rng.ts`.
+- HUD weapon indicator (`Bolt Caster · 10 dmg · 0.35 s`), bonus `docs/MILESTONES.md` and `docs/BALANCING.md`.
+- `tests/final-spec.test.ts` plus dodge-button tests: 273 checks total.
+
+### Changed (authorized spec balance)
+
+- Player: collision radius 7 (was 9), post-hit invulnerability 0.75 s (was 0.65), configurable roll distance 56, base crit chance 0% (was 10%), bolt radius 4.
+- Firearm: projectile lifetime 1.5 s (was 2.0), projectile size 8×8 px, penetration 0, crit 0%.
+- Enemy roster: Basic Grunt 30 HP / 5 dmg / 65 speed; Fast Grunt 20 / 4 / 105; Ranged Grunt 25 / 6 / 40 (orb damage 6); Heavy Grunt 80 / 12 / 35. Charger/Bloater unchanged.
+
+### Verification
+
+- `npm run typecheck`, `npm test` (273 checks), `npm run build` pass; dev server HTTP 200.
+- Not verified: Android device touch/60 FPS, WebGL visual output, audio output on device, GitHub push (no credentials).
+
 ## 2026-12-23 — Milestone 1 amendment: architectural recommendations
 
 Note: the recommendation review document was not present in the repository or chat. The open Milestone 1 audit recommendations were treated as approved for this pass.

@@ -7,6 +7,13 @@ Priority order: core combat and controls → weapons/synergies/evolution → eli
 
 - [x] Left virtual joystick: anchored lower-left, analog 360°, dead zone, clamp magnitude 1, diagonal normalization, keyboard fallback
 - [x] Right attack button: anchored lower-right, hold-to-fire, pressed animation, independent pointer ownership
+- [x] Dedicated DODGE touch button left of ATTACK, multitouch ownership, configurable roll duration/distance/i-frames/cooldown
+- [x] Weapon architecture and firing-pattern system (single active; burst/spread/radial/charge/beam/multi implemented and tested)
+- [x] Spatial hash broadphase for projectile-enemy checks
+- [x] Room metadata, room validation, secret-room compatibility fields, room/run lifecycle managers
+- [x] Centralized loot-drop events and local combat telemetry; dev-only debug overlay
+- [x] Enemy AI lifecycle states and elite-ready modifier interface
+- [x] Synthesized AudioManager feedback and floating damage numbers
 - [x] Continuous closest-enemy auto-target attack in the shared update loop, no cooldown waste without a target
 - [x] Independent movement and firing, roll + fire at the same time
 - [x] Multitouch, focus-loss reset, pointer cancel, no touch/mouse duplicate attacks
@@ -21,7 +28,7 @@ Priority order: core combat and controls → weapons/synergies/evolution → eli
 - [x] Automated checks for RNG, rooms, collision, combat, AI, saves, weekly fairness and controls
 - [x] Pure projectile module (`projectiles.ts`) and data-driven `WeaponDef` adapter (`weapons.ts`); room and legacy boss simulations share them. Projectile event/damage resolution stays in the simulations until the Phase 2 multi-projectile weapon catalog
 - [x] Pure `roomWaves.ts` wave planner with injected RNG (`planRoomWave`, `instantiateWave`), extracted from `roomSim.ts`
-- [~] Dedicated pixel art for fast_grunt/heavy_grunt/charger/bloater and enemy status visuals (behavior-driven tint/scale/glow placeholders now)
+- [~] Dedicated pixel art for fast_grunt/heavy_grunt/charger/bloater and enemy status visuals (behavior-driven tint/scale/glow placeholders now); texture atlases pending
 - [x] Evasive enemy behavior (Fast Grunt weaving approach)
 - [ ] Split oversized `roomSim.ts` into cohesive pure modules without behavior changes
 

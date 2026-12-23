@@ -8,8 +8,10 @@ This document tracks the designed game systems. Items marked *(planned)* are not
 - **Attack:** hold the lower-right ATTACK button (or `J`). Every cycle `TargetingSystem` finds the closest valid enemy in weapon range, fires toward it and resets the weapon cooldown. Targets are reassessed each cycle and switch when the current target dies, becomes invalid or leaves range. No target means no shot and no cooldown cost. Release stops new shots immediately. Moving never stops because of attacking.
 - **Roll:** flick the joystick, swipe the right side of the screen, or Space/Shift. Grants brief invulnerability and a fake-height arc; can flip tables.
 - **Targeting:** handled only by `TargetingSystem` (`src/game/targeting.ts`), never inside input or player state.
-- **Milestone 1 base stats (all configurable in `config.ts`):** 100 HP, 140 px/sec move speed, 10 damage, 0.35 s fire interval, 320 px/sec projectile speed, 350 px weapon range (measured to the target edge). Bolt radius 3.6.
-- **Crits:** 10% chance, ×1.6 damage by default (config-driven, RNG through the mode stream).
+- **Milestone 1 base stats (all configurable in `config.ts`):** 100 HP, 140 px/sec move speed, 7 px collision radius, 0.75 s post-hit invulnerability, 10 damage, 0.35 s fire interval, 320 px/sec projectile speed, 1.5 s projectile lifetime, 350 px weapon range (measured to the target edge), 8×8 px projectile, radius 4, penetration 0, 0% base crit chance. See [BALANCING.md](BALANCING.md).
+- **Dodge button:** dedicated DODGE touch button left of ATTACK (plus flick/swipe, `Space`/`Shift`/`K`). Roll duration, distance, speed, i-frames and cooldown are configurable; collision stays grounded and walls/pits block the roll.
+- **Weapon architecture:** weapon definitions, cooldown controller (`WeaponController`), `WeaponSystem` and separate `FiringPatternSystem` (single, burst, spread, radial, charge, beam, multi). Only the single-shot bolt caster is available in Milestone 1; the other patterns are implemented and tested for later weapons.
+- **Crits:** 0% base chance per Milestone 1 spec, ×1.6 multiplier by default (config/upgrade-driven, RNG through the mode stream).
 - **Knockback:** hits apply a small decaying impulse (28 units/s) to enemies; the Warden is immovable.
 - **Status effects (engine ready):** burn/poison deal continuous damage, shock slows, freeze stops movement/AI; freeze respects crowd-control immunity.
 
@@ -27,15 +29,19 @@ All stats and behaviors live in `ENEMY_DEFS` (`enemies.ts`); behavior code lives
 
 | Enemy | Behavior | Notes |
 | --- | --- | --- |
-| Basic Grunt (`grunt`) | Chase | Straight pursuit, contact damage 8, 26 HP, speed 48 |
-| Fast Grunt (`fast_grunt`) | Evasive | Weaving fast approach, contact damage 6, 16 HP, speed 86; light cyan tint, smaller sprite |
-| Ranged Grunt (`spitter`) | Ranged | Keeps 70–120 distance, strafes, fires aimed orbs (8 dmg), 20 HP |
-| Heavy Grunt (`heavy_grunt`) | Charger | Slow tank (70 HP, speed 28); charges in range (≤115), 0.8 s wind-up, 0.5 s dash at 155 speed (18 dmg), 1.6 s recovery; larger red-tinted sprite |
+| Basic Grunt (`grunt`) | Chase | Straight pursuit, contact damage 5, 30 HP, speed 65 |
+| Fast Grunt (`fast_grunt`) | Evasive | Weaving fast approach, circles at contact range to surround, contact damage 4, 20 HP, speed 105; light cyan tint |
+| Ranged Grunt (`spitter`) | Ranged | Keeps 70–120 distance, repositions when approached, fires aimed orbs (6 dmg), 25 HP, speed 40 |
+| Heavy Grunt (`heavy_grunt`) | Charger | Slow tank (80 HP, speed 35, contact 12); charges in range (≤115), 0.8 s wind-up, 0.5 s dash at 155 speed (18 dmg), 1.6 s recovery; larger red-tinted sprite |
 | Charger (`charger`) | Charger | Range ≤130, 0.5 s wind-up, 0.36 s dash at 210 speed (14 dmg), 1.2 s recovery; 32 HP |
 | Bloater (`bloater`) | Area | 0.8 s fuse within 46 units, 44-unit blast (16 dmg); 28 HP |
 | Hollow Warden | Boss patterns | 900 HP, radial ring volleys and aimed burst volleys from two orbiting turrets |
 
 - Wave plans live in `WAVE_PLANS` and are drawn with the injected RNG passed into `stepRoomCombat` (seeded for practice/Weekly runs, `Math.random` for Story/Endless). The four Milestone 1 archetypes each appear in core plans; charger and bloater remain in extra plans.
+- Enemy AI exposes lifecycle states: idle, searching, pursuing, repositioning, attacking, taking_damage, stunned, dead. Elite-ready `EnemyModifier` entries (health, damage, speed, attack speed, armor, resistance, abilities) apply through `applyEnemyModifiers`.
+- Enemies, the boss and broken props emit centralized `loot-drop` events (`lootEvents.ts`) with source, position, drop-table id, injected-RNG seed and room context. No item drops are spawned yet.
+- Room metadata includes difficulty rating, encounter definition, door/spawn/prop locations, connectivity, loot table and secret-room compatibility flags. `validateRoom` rejects blocked doors, invalid spawns and impossible navigation.
+- Destructible props: barrels (14 HP) and crates (10 HP); tables flip; pillars are solid.
 - Rendering derives sprite family, tint, scale and telegraphs (ranged charge glow, charger wind-up, area fuse) from `ENEMY_DEFS` behavior.
 - Elite mutations *(planned)*: randomized, data-driven, combinable (speed, attack speed, split, explosive death, regen, armor, summon, teleport, resistance, enrage), readable indicators and better rewards.
 

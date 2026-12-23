@@ -5,6 +5,8 @@ This repository is **Shell & Shadow: Roguelike**. GitHub (`GmasterPo/Shell-and-S
 ## Architecture rules
 
 1. **Logic never imports PixiJS.** Only `src/game/PixiRenderer.ts` imports `pixi.js`. Gameplay, state, movement, targeting, combat, AI, rooms and loot must stay pure TypeScript.
+
+   > Never import pixi.js inside game logic or state files. All visual updates must go through PixiRenderer. Gameplay systems must remain independent of rendering libraries.
 2. **Rendering only reads state.** `PixiRenderer` draws from `PixiFrameInput` (state, pattern, config, controls visuals, effects, trail). It must not mutate game state or decide gameplay outcomes.
 3. **Unified RNG.** All procedural systems accept an injectable `Rng` function from `src/game/rng.ts` (or a typed stream from `createStream`). Do not call `Math.random()` in gameplay, loot, map, enemy, upgrade or reward code. Story and Endless default to `Math.random()`; practice seeds and Weekly Tower use Mulberry32. Enemy wave selection uses the RNG passed into `stepRoomCombat`; never bypass it.
 4. **TargetingSystem is the only target picker.** Player, input, weapon and AI code request targets through `TargetingSystem` in `src/game/targeting.ts` (`findClosestValidTarget`, `aimDirection`, `isTargetValid`). Never hardcode target selection in the player, renderer or `InputHandler`.
@@ -25,13 +27,14 @@ This repository is **Shell & Shadow: Roguelike**. GitHub (`GmasterPo/Shell-and-S
 
 | Area | Files | May import |
 | --- | --- | --- |
-| RNG & data | `rng.ts`, `modes.ts`, `items.ts`, `config.ts`, `enemies.ts`, `weapons.ts`, `weekly.ts` | pure TS only |
-| Combat & AI | `combat.ts`, `targeting.ts`, `enemyAI.ts`, `projectiles.ts`, `roomWaves.ts`, `combatSim.ts`, `roomSim.ts`, `turretPatterns.ts` | RNG, data, physics, roomGenerator; **no DOM/Pixi** |
-| Physics | `physics.ts` | pure TS only; **no gameplay state, DOM or Pixi** |
+| RNG & data | `rng.ts`, `modes.ts`, `items.ts`, `config.ts`, `enemies.ts`, `weapons.ts`, `lootEvents.ts`, `weekly.ts` | pure TS only |
+| Combat & AI | `combat.ts`, `targeting.ts`, `enemyAI.ts`, `projectiles.ts`, `roomWaves.ts`, `roomManager.ts`, `runManager.ts`, `combatTelemetry.ts`, `combatSim.ts`, `roomSim.ts`, `turretPatterns.ts` | RNG, data, physics, roomGenerator; **no DOM/Pixi** |
+| Physics | `physics.ts` (PhysicsSystem, CollisionSystem, SpatialHash) | pure TS only; **no gameplay state, DOM or Pixi** |
+| Debug & audio | `debugTools.ts`, `audio.ts` | RNG/state types; audio uses WebAudio only, safe no-op otherwise; **no Pixi** |
 | World | `roomGenerator.ts` | RNG, physics; **no DOM/Pixi** |
 | Progression | `progression.ts`, `loot.ts` | data, RNG; **no DOM/Pixi/Supabase** |
 | Input | `inputHandler.ts` | DOM types only (Pointer Events, keyboard) |
-| Rendering | `pixelArt.ts` (ProceduralAssets), `PixiRenderer.ts` | may read state types; only `PixiRenderer.ts` imports `pixi.js` |
+| Rendering | `pixelArt.ts`, `ProceduralAssets.ts`, `AnimationManager.ts`, `Camera.ts`, `EffectsManager.ts`, `PixiRenderer.ts` | may read state types; only `PixiRenderer.ts` imports `pixi.js` |
 | Services | `src/services/*` | Supabase/localStorage/network; must not import Pixi |
 | UI shell | `src/components/GameCanvas.tsx` | everything above; owns the single update loop |
 

@@ -16,8 +16,11 @@ stepRoomCombat() ── roomSim.ts  (pure state machine, dt-based)
    ├─ weapons.ts          WeaponDef, weaponFromConfig(), fireCooldown()
    ├─ projectiles.ts      createPlayerBolt(), createEnemyOrb(), advanceBullet(), hit tests
    ├─ combat.ts           resolveDamage(), statuses, knockback
-   ├─ physics.ts          pointInRect(), circleIntersectsRect(), circlesOverlap(), moveCircleWithSolids()
+   ├─ physics.ts          PhysicsSystem, CollisionSystem, SpatialHash, moveCircleWithSolids()
    ├─ roomWaves.ts        planRoomWave(), instantiateWave() (injected RNG)
+   ├─ lootEvents.ts       createLootDropEvent(), drop tables
+   ├─ roomManager.ts      deriveRoomState(), RoomManager lifecycle states
+   ├─ runManager.ts       RunManager start/finish/clean restart
    ├─ enemyAI.ts          behavior engines: chase / evasive / ranged / charger / area
    ├─ enemies.ts          data-driven EnemyDef catalog + EnemyState factory + RNG wave plans
    ├─ roomGenerator.ts    pure rooms, doors, props, dungeon (uses physics helpers)
@@ -50,13 +53,21 @@ Progression and services sit beside the loop:
 | `physics.ts` | Pure collision: rect/circle tests, squared-distance circle overlap, axis-separated movement against solids with bounds clamping; no gameplay state imports |
 | `roomGenerator.ts` | 22×14 grid of 16px tiles (interpretation of "16×16 tile grid"), `TileType` (FLOOR, WALL_TOP, WALL_FRONT, PIT, DOOR), north wall two-row rule, 5 templates (Open Arena, Cover Hallway, Central Pit, Staggered Cover, Corner Cover), doors/triggers/locks, procedural collision-aware barrels/crates/pillars/tables, navigation-safe spawn points, 2×2 dungeon; re-exports `physics.ts` rect helpers |
 | `roomSim.ts` | Authoritative room state: player movement, roll i-frames/fake Z, cover/pits/barrels/tables, doors and lockdown, wave application via `roomWaves.ts`, auto-aim attack via `weapons.ts`/`projectiles.ts`, projectile hit resolution and events, enemy loop, Warden patterns, room clear and run end |
-| `weapons.ts` | Data-driven `WeaponDef` and `weaponFromConfig()` adapter over `GameConfig.player` (damage, interval, speed, radius, range, TTL, crit, knockback), `fireCooldown()` floor. Phase 2 weapon catalog extension point |
-| `projectiles.ts` | Pure projectile factory, stepper and hit-test helpers (`createPlayerBolt`, `createEnemyOrb`, `advanceBullet`, room-bounds check, point-rect, circle and rect overlap tests); no state or event ownership |
+| `weapons.ts` | Data-driven `WeaponDef`, `WeaponDefinitions`, `weaponFromConfig()`, `WeaponController`, `WeaponSystem`, `fireCooldown()`, `FiringPatternSystem` (single/burst/spread/radial/charge/beam/multi) |
+| `projectiles.ts` | Pure projectile factory, stepper and hit-test helpers (`createPlayerBolt`, `createEnemyOrb`, `advanceBullet`, bounds, point-rect, circle and rect tests); behavior tags for future pierce/ricochet/explosive/homing/splitting/elemental/chain support |
+| `physics.ts` | `pointInRect`, `circleIntersectsRect`, `circlesOverlap`, `moveCircleWithSolids`, `SpatialHash` grid broadphase, `PhysicsSystem`, `CollisionSystem` |
+| `lootEvents.ts` | Central `LootDropEvent` (source, position, drop-table id, injected-RNG seed, room context) and drop-table ids |
+| `combatTelemetry.ts` | Local non-network combat counters and snapshot: damage, accuracy, kills, damage by weapon, room-clear times, dodges, deaths, prop destruction, loot events |
+| `audio.ts` | `AudioManager`: synthesized WebAudio feedback, safe no-op without WebAudio, never changes gameplay state |
+| `debugTools.ts` | `buildDebugSnapshot` (FPS, counts, room, player, colliders, AI states, targeting, stats/telemetry) and `isDebugEnabled` (non-production + `?debug=1`) |
+| `roomManager.ts` / `runManager.ts` | Room lifecycle states (inactive/entering/active/locked/clearing/cleared) and run lifecycle/restart bookkeeping |
+| `AnimationManager.ts` / `Camera.ts` / `EffectsManager.ts` | Pure frame timing/flip helpers, camera shake/integer scale/centering helpers, facade over visual effect lists |
+| `InputManager.ts` | Spec-named export of `InputHandler` (pointer multitouch, keyboard, dedicated dodge button, per-pointer ownership) |
 | `roomWaves.ts` | Pure wave planning from room spawn points and injected RNG (`planRoomWave`, `instantiateWave`), including boss placement and grunt escorts |
 | `combat.ts` | Damage resolution (`base × modifiers × crit`), burn/poison/shock/freeze statuses with CC immunity, knockback impulse/decay |
 | `targeting.ts` | `TargetingSystem`: deterministic nearest valid target in weapon range using squared distance; range measured to target edge; tie-break by lowest id; ignores dead, spawning, despawning and non-targetable foes |
-| `enemies.ts` | Data-driven `EnemyDef` entries (Basic grunt, Fast grunt, Ranged grunt, Heavy grunt, charger, bloater), `createEnemyState`, `WAVE_PLANS`, `wavePlanFor(seed, roomId, rng?)` drawn from injected RNG |
-| `enemyAI.ts` | Pure behavior engine: chase, evasive weaving approach, ranged orbit + orb fire, charger windup/dash/recover, area fuse/blast; freeze pauses timers |
+| `enemies.ts` | Data-driven `EnemyDef` entries (Basic grunt, Fast grunt, Ranged grunt, Heavy grunt, charger, bloater), `applyEnemyModifiers` elite interface, `EnemyAIState`, `createEnemyState`, `WAVE_PLANS`, `wavePlanFor(seed, roomId, rng?)` |
+| `enemyAI.ts` | Pure behavior engine: chase, evasive weaving + circling, ranged reposition/orb fire, charger windup/dash/recover, area fuse/blast; AI lifecycle states; freeze pauses timers and sets stunned |
 | `inputHandler.ts` | Anchored lower-left joystick + lower-right attack button, per-pointer ownership, dead zone, normalized analog vector, flick/swipe/keyboard roll, attack held boolean |
 | `pixelArt.ts` | `ProceduralAssets.build()`: procedural pixel-art textures drawn to offscreen canvases (no Pixi import) |
 | `PixiRenderer.ts` | WebGL stage, nearest-neighbor scaling without antialiasing, integer 480×270 virtual resolution, Y-sorted world layer by foot position, fake-height lift containers, pooled sprites, behavior-driven enemy sprites/telegraphs, effects, controls drawing |

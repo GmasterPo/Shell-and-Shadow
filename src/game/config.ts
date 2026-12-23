@@ -18,6 +18,11 @@ export type GameConfig = {
     /** Effective auto-aim range: player to target edge, in world units. */
     boltRange: number;
     boltDamage: number;
+    /** Chance per hit in [0, 1]. Zero skips the RNG draw. */
+    critChance: number;
+    critMultiplier: number;
+    /** Knockback impulse on hit, in world units/sec. */
+    knockback: number;
     boltSpeed: number;
     boltRadius: number;
   };
@@ -85,6 +90,9 @@ export const DEFAULT_CONFIG: GameConfig = {
     fireInterval: 0.22,
     boltRange: 240,
     boltDamage: 9,
+    critChance: 0.1,
+    critMultiplier: 1.6,
+    knockback: 28,
     boltSpeed: 460,
     boltRadius: 3.6,
   },

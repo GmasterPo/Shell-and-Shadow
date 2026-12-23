@@ -1,0 +1,224 @@
+import type { StatusEffectState } from "./combat";
+import { hashSeed } from "./rng";
+
+/**
+ * Data-driven enemy catalog and state. Pure data and small factories: no
+ * DOM, Pixi or room imports. Each enemy kind maps to a reusable behavior
+ * (chase, ranged, charger, area) plus configurable stats, so new enemies
+ * only need a new entry here.
+ */
+
+export type EnemyKind = "grunt" | "spitter" | "charger" | "bloater";
+export type EnemyTargetKind = EnemyKind | "warden";
+export type EnemyBehavior = "chase" | "ranged" | "charger" | "area";
+
+/** Per-enemy AI phase for telegraphed attacks. */
+export type EnemyAIPhase = "idle" | "windup" | "dash" | "recover" | "fuse";
+
+export type EnemyDef = {
+  kind: EnemyKind;
+  name: string;
+  behavior: EnemyBehavior;
+  hp: number;
+  speed: number;
+  radius: number;
+  contactDamage: number;
+
+  /** Ranged behavior. */
+  fireInterval: number;
+  bulletSpeed: number;
+  bulletRadius: number;
+  bulletDamage: number;
+  bulletTtl: number;
+  preferredMin: number;
+  preferredMax: number;
+  range: number;
+
+  /** Charger behavior. */
+  chargeRange: number;
+  chargeWindup: number;
+  chargeSpeed: number;
+  chargeDuration: number;
+  chargeRecover: number;
+  chargeDamage: number;
+
+  /** Area (fuse and blast) behavior. */
+  fuseRange: number;
+  fuseTime: number;
+  blastRadius: number;
+  blastDamage: number;
+};
+
+const NO_RANGED = {
+  fireInterval: 0,
+  bulletSpeed: 0,
+  bulletRadius: 0,
+  bulletDamage: 0,
+  bulletTtl: 0,
+  preferredMin: 0,
+  preferredMax: 0,
+  range: 0,
+};
+
+const NO_CHARGE = {
+  chargeRange: 0,
+  chargeWindup: 0,
+  chargeSpeed: 0,
+  chargeDuration: 0,
+  chargeRecover: 0,
+  chargeDamage: 0,
+};
+
+const NO_AREA = {
+  fuseRange: 0,
+  fuseTime: 0,
+  blastRadius: 0,
+  blastDamage: 0,
+};
+
+export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
+  grunt: {
+    ...NO_RANGED,
+    ...NO_CHARGE,
+    ...NO_AREA,
+    kind: "grunt",
+    name: "Grunt",
+    behavior: "chase",
+    hp: 26,
+    speed: 48,
+    radius: 8,
+    contactDamage: 8,
+  },
+  spitter: {
+    ...NO_CHARGE,
+    ...NO_AREA,
+    kind: "spitter",
+    name: "Spitter",
+    behavior: "ranged",
+    hp: 20,
+    speed: 34,
+    radius: 8,
+    contactDamage: 6,
+    fireInterval: 1.8,
+    bulletSpeed: 112,
+    bulletRadius: 3.8,
+    bulletDamage: 8,
+    bulletTtl: 3.2,
+    preferredMin: 70,
+    preferredMax: 120,
+    range: 190,
+  },
+  charger: {
+    ...NO_RANGED,
+    ...NO_AREA,
+    kind: "charger",
+    name: "Charger",
+    behavior: "charger",
+    hp: 32,
+    speed: 44,
+    radius: 9,
+    contactDamage: 8,
+    chargeRange: 130,
+    chargeWindup: 0.5,
+    chargeSpeed: 210,
+    chargeDuration: 0.36,
+    chargeRecover: 1.2,
+    chargeDamage: 14,
+  },
+  bloater: {
+    ...NO_RANGED,
+    ...NO_CHARGE,
+    kind: "bloater",
+    name: "Bloater",
+    behavior: "area",
+    hp: 28,
+    speed: 30,
+    radius: 9,
+    contactDamage: 6,
+    fuseRange: 46,
+    fuseTime: 0.8,
+    blastRadius: 44,
+    blastDamage: 16,
+  },
+};
+
+export type EnemyState = {
+  id: number;
+  kind: EnemyKind;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  hp: number;
+  maxHp: number;
+  radius: number;
+  hitFlash: number;
+  fireTimer: number;
+  facingX: number;
+  facingY: number;
+  /** Seconds until the enemy finishes rising from its spawn point. */
+  spawnDelay: number;
+  wobble: number;
+  /** Knockback velocity, decayed every step. */
+  knockX: number;
+  knockY: number;
+  /** Active burn/poison/shock/freeze effects. */
+  statuses: StatusEffectState[];
+  /** Crowd-control immune enemies ignore freeze. */
+  ccImmune: boolean;
+  aiPhase: EnemyAIPhase;
+  /** Countdown for the current telegraphed phase. */
+  aiTimer: number;
+  chargeDirX: number;
+  chargeDirY: number;
+};
+
+export function createEnemyState(
+  id: number,
+  kind: EnemyKind,
+  point: { x: number; y: number },
+  delay: number,
+): EnemyState {
+  const def = ENEMY_DEFS[kind];
+  return {
+    id,
+    kind,
+    x: point.x,
+    y: point.y,
+    vx: 0,
+    vy: 0,
+    hp: def.hp,
+    maxHp: def.hp,
+    radius: def.radius,
+    hitFlash: 0,
+    fireTimer: 0.9 + (id % 3) * 0.35,
+    facingX: 0,
+    facingY: 1,
+    spawnDelay: delay,
+    wobble: (id * 1.7) % (Math.PI * 2),
+    knockX: 0,
+    knockY: 0,
+    statuses: [],
+    ccImmune: false,
+    aiPhase: "idle",
+    aiTimer: 0,
+    chargeDirX: 0,
+    chargeDirY: 1,
+  };
+}
+
+/**
+ * Wave composition. The plan is chosen deterministically from the room seed
+ * and room id, so the same seed always gives the same foes without drawing
+ * from (and shifting) the combat RNG stream.
+ */
+export const WAVE_PLANS: readonly (readonly EnemyKind[])[] = [
+  ["grunt", "grunt", "spitter", "grunt"],
+  ["grunt", "charger", "spitter", "grunt"],
+  ["bloater", "grunt", "spitter", "charger"],
+];
+
+export function wavePlanFor(seed: string, roomId: string): EnemyKind[] {
+  const index = hashSeed(`${seed}:wave:${roomId}`) % WAVE_PLANS.length;
+  return [...WAVE_PLANS[index]];
+}

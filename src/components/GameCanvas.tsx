@@ -888,24 +888,28 @@ export default function GameCanvas() {
             });
             break;
 
-          case "enemy-hit":
+          case "enemy-hit": {
+            const critical = event.critical === true;
             addGlow(effects, {
               x: event.x,
               y: event.y,
-              r: 10,
-              color: 0xffd792,
-              alpha: 0.36,
-              maxLife: 0.08,
+              r: critical ? 16 : 10,
+              color: critical ? 0xffe6a8 : 0xffd792,
+              alpha: critical ? 0.55 : 0.36,
+              maxLife: critical ? 0.12 : 0.08,
             });
-            addSparks(effects, event.x, event.y, 3, {
-              colors: [0xffe4b2, 0xe8b86c, 0xfff7e6],
-              speedMin: 25,
-              speedMax: 100,
-              life: 0.22,
+            addSparks(effects, event.x, event.y, critical ? 6 : 3, {
+              colors: critical
+                ? [0xfff4dc, 0xffd07a, 0xff8a5c]
+                : [0xffe4b2, 0xe8b86c, 0xfff7e6],
+              speedMin: critical ? 40 : 25,
+              speedMax: critical ? 150 : 100,
+              life: critical ? 0.3 : 0.22,
               sizeMin: 0.5,
-              sizeMax: 1.4,
+              sizeMax: critical ? 1.8 : 1.4,
             });
             break;
+          }
 
           case "enemy-killed":
             hitstopRef.current = Math.max(hitstopRef.current, 0.05);

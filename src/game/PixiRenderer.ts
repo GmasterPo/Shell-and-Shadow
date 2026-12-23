@@ -9,6 +9,7 @@ import type {
 import type { GameConfig } from "./config";
 import type { Effects, TrailPoint } from "./effects";
 import type { ControlsVisual } from "./inputHandler";
+import { ENEMY_DEFS } from "./enemies";
 import { buildPixelArt } from "./pixelArt";
 import {
   ROOM_HEIGHT,
@@ -853,8 +854,9 @@ export class PixiRenderer {
         this.enemyNodes.set(enemy.id, entry);
       }
       const spitter = enemy.kind === "spitter";
+      const spitterFamily = spitter || enemy.kind === "bloater";
       const flash = enemy.hitFlash > 0.08;
-      const frames = spitter
+      const frames = spitterFamily
         ? flash
           ? tex.spitterFlash
           : tex.spitter
@@ -866,10 +868,28 @@ export class PixiRenderer {
         Math.floor(time * (speed > 8 ? 10 : 5) + enemy.id * 0.7) % 4;
       entry.body.texture = frames[frame];
 
+      // Status and kind tints keep enemies readable in pixel art.
+      const frozen = enemy.statuses.some(
+        (effect) => effect.kind === "freeze" && effect.remaining > 0,
+      );
+      const burning = enemy.statuses.some(
+        (effect) =>
+          (effect.kind === "burn" || effect.kind === "poison") &&
+          effect.remaining > 0,
+      );
+      let tint = 0xffffff;
+      if (frozen) tint = 0xa8e4ff;
+      else if (burning) tint = 0xffb27a;
+      else if (enemy.kind === "charger") tint = 0xffc98c;
+      else if (enemy.kind === "bloater") tint = 0xb9e08e;
+      entry.body.tint = tint;
+
       // Spawn rise uses the same fake-height offset as the hero's roll.
       const rise = clamp01(1 - enemy.spawnDelay / 0.45);
       const liftZ = (1 - rise) * 9 + (enemy.hitFlash > 0 ? enemy.hitFlash * 2.2 : 0);
-      const grow = 0.72 + 0.28 * rise;
+      const kindScale =
+        enemy.kind === "charger" ? 1.08 : enemy.kind === "bloater" ? 1.14 : 1;
+      const grow = (0.72 + 0.28 * rise) * kindScale;
       const flip = enemy.facingX < 0 ? -1 : 1;
       entry.lift.position.set(0, -liftZ);
       entry.body.scale.set(grow * flip, grow);
@@ -891,6 +911,40 @@ export class PixiRenderer {
           r: 7 + charge * 5,
           color: SMOKE_COLORS.rose,
           alpha: 0.25 + charge * 0.4,
+        });
+      }
+
+      // Charger wind-up: amber glow marks the dash telegraph.
+      if (enemy.kind === "charger" && rise >= 1 && enemy.aiPhase === "windup") {
+        const windup = Math.max(0.001, ENEMY_DEFS.charger.chargeWindup);
+        const charge = 1 - clamp01(enemy.aiTimer / windup);
+        this.frameGlows.push({
+          x: enemy.x + enemy.facingX * 5,
+          y: enemy.y - 9,
+          r: 8 + charge * 7,
+          color: SMOKE_COLORS.amber,
+          alpha: 0.28 + charge * 0.45,
+        });
+      }
+
+      // Bloater fuse: a growing glow and ring warn of the blast.
+      if (enemy.kind === "bloater" && rise >= 1 && enemy.aiPhase === "fuse") {
+        const fuse = Math.max(0.001, ENEMY_DEFS.bloater.fuseTime);
+        const charge = 1 - clamp01(enemy.aiTimer / fuse);
+        const radius = ENEMY_DEFS.bloater.blastRadius;
+        this.frameGlows.push({
+          x: enemy.x,
+          y: enemy.y - 6,
+          r: 10 + charge * radius * 0.55,
+          color: SMOKE_COLORS.orange,
+          alpha: 0.24 + charge * 0.4,
+        });
+        this.frameGlows.push({
+          x: enemy.x,
+          y: enemy.y,
+          r: radius * (0.25 + 0.75 * charge),
+          color: SMOKE_COLORS.rose,
+          alpha: 0.15 + charge * 0.35,
         });
       }
     }

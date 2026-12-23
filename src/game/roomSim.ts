@@ -28,6 +28,21 @@ import {
   type SeedInput,
   type Vec2,
 } from "./roomGenerator";
+import {
+  applyKnockback,
+  decayKnockback,
+  resolveDamage,
+  tickStatusEffects,
+} from "./combat";
+import {
+  createEnemyState,
+  ENEMY_DEFS,
+  wavePlanFor,
+  type EnemyKind,
+  type EnemyState,
+  type EnemyTargetKind,
+} from "./enemies";
+import { stepEnemyAI } from "./enemyAI";
 import { mathRandomRng } from "./rng";
 import { aimDirection, findClosestValidTarget } from "./targeting";
 import {
@@ -46,73 +61,10 @@ import {
  * from the run seed, so a seeded run replays identically.
  */
 
-export type EnemyKind = "grunt" | "spitter";
-export type EnemyTargetKind = EnemyKind | "warden";
-
-export type EnemyState = {
-  id: number;
-  kind: EnemyKind;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  hp: number;
-  maxHp: number;
-  radius: number;
-  hitFlash: number;
-  fireTimer: number;
-  facingX: number;
-  facingY: number;
-  /** Seconds until the enemy finishes rising from its spawn point. */
-  spawnDelay: number;
-  wobble: number;
-};
-
-type EnemyDef = {
-  hp: number;
-  speed: number;
-  radius: number;
-  contactDamage: number;
-  fireInterval: number;
-  bulletSpeed: number;
-  bulletRadius: number;
-  bulletDamage: number;
-  bulletTtl: number;
-  preferredMin: number;
-  preferredMax: number;
-  range: number;
-};
-
-export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
-  grunt: {
-    hp: 26,
-    speed: 48,
-    radius: 8,
-    contactDamage: 8,
-    fireInterval: 0,
-    bulletSpeed: 0,
-    bulletRadius: 0,
-    bulletDamage: 0,
-    bulletTtl: 0,
-    preferredMin: 0,
-    preferredMax: 0,
-    range: 0,
-  },
-  spitter: {
-    hp: 20,
-    speed: 34,
-    radius: 8,
-    contactDamage: 6,
-    fireInterval: 1.8,
-    bulletSpeed: 112,
-    bulletRadius: 3.8,
-    bulletDamage: 8,
-    bulletTtl: 3.2,
-    preferredMin: 70,
-    preferredMax: 120,
-    range: 190,
-  },
-};
+// Enemy catalog and state live in the pure enemies.ts module. Re-exported
+// here so existing imports from roomSim keep working.
+export { ENEMY_DEFS };
+export type { EnemyKind, EnemyState, EnemyTargetKind };
 
 export type RoomCombatStats = CombatStats & {
   enemiesDefeated: number;
@@ -163,7 +115,7 @@ export type RoomCombatEvent =
       y: number;
       damage: number;
       hpAfter: number;
-      source: "contact" | "ring" | "burst" | "orb";
+      source: "contact" | "ring" | "burst" | "orb" | "blast";
     }
   | {
       type: "enemy-hit";
@@ -172,6 +124,7 @@ export type RoomCombatEvent =
       damage: number;
       enemyId: number;
       kind: EnemyTargetKind;
+      critical?: boolean;
     }
   | {
       type: "enemy-killed";
@@ -180,7 +133,13 @@ export type RoomCombatEvent =
       enemyId: number;
       kind: EnemyTargetKind;
     }
-  | { type: "boss-hit"; x: number; y: number; damage: number }
+  | {
+      type: "boss-hit";
+      x: number;
+      y: number;
+      damage: number;
+      critical?: boolean;
+    }
   | { type: "prop-hit"; x: number; y: number; propId: string; kind: PropKind }
   | {
       type: "prop-destroyed";
@@ -375,26 +334,9 @@ function spawnEnemy(
   point: Vec2,
   delay: number,
 ): EnemyState {
-  const def = ENEMY_DEFS[kind];
   const id = state.nextEnemyId;
   state.nextEnemyId += 1;
-  const enemy: EnemyState = {
-    id,
-    kind,
-    x: point.x,
-    y: point.y,
-    vx: 0,
-    vy: 0,
-    hp: def.hp,
-    maxHp: def.hp,
-    radius: def.radius,
-    hitFlash: 0,
-    fireTimer: 0.9 + (id % 3) * 0.35,
-    facingX: 0,
-    facingY: 1,
-    spawnDelay: delay,
-    wobble: (id * 1.7) % (Math.PI * 2),
-  };
+  const enemy = createEnemyState(id, kind, point, delay);
   state.enemies.push(enemy);
   return enemy;
 }
@@ -439,7 +381,8 @@ function spawnWave(
       count += 1;
     }
   } else {
-    const plan: EnemyKind[] = ["grunt", "grunt", "spitter", "grunt"];
+    // Deterministic per-room composition from the data-driven wave plans.
+    const plan = wavePlanFor(state.seed, room.id);
     for (let i = 0; i < plan.length; i += 1) {
       spawnEnemy(state, plan[i], points[i % points.length], i * 0.24);
       count += 1;
@@ -523,7 +466,10 @@ export function stepRoomCombat(
     boss: { ...state.boss },
     bullets: state.bullets.map((bullet) => ({ ...bullet })),
     stats: { ...state.stats },
-    enemies: state.enemies.map((enemy) => ({ ...enemy })),
+    enemies: state.enemies.map((enemy) => ({
+      ...enemy,
+      statuses: enemy.statuses.map((effect) => ({ ...effect })),
+    })),
   };
   const player = next.player;
   const room = currentRoom(next);
@@ -744,7 +690,7 @@ export function stepRoomCombat(
     }
   }
 
-  // Enemy AI: grunts chase, spitters keep their distance and fire orbs.
+  // Enemy status effects, data-driven AI, movement and contact damage.
   for (const enemy of next.enemies) {
     if (enemy.hp <= 0) continue;
     if (enemy.spawnDelay > 0) {
@@ -754,59 +700,62 @@ export function stepRoomCombat(
     enemy.hitFlash = Math.max(0, enemy.hitFlash - step * 5);
 
     const def = ENEMY_DEFS[enemy.kind];
-    const dx = player.x - enemy.x;
-    const dy = player.y - enemy.y;
-    const dist = Math.hypot(dx, dy) || 1;
-    const nx = dx / dist;
-    const ny = dy / dist;
-    enemy.facingX = nx;
-    enemy.facingY = ny;
+    if (!def) continue;
 
-    let moveX = 0;
-    let moveY = 0;
-    if (enemy.kind === "grunt") {
-      if (dist > enemy.radius + player.radius + 2) {
-        moveX = nx;
-        moveY = ny;
-      }
-    } else {
-      if (dist < def.preferredMin) {
-        moveX = -nx;
-        moveY = -ny;
-      } else if (dist > def.preferredMax) {
-        moveX = nx;
-        moveY = ny;
-      } else {
-        const strafe = Math.sin(next.elapsed * 1.3 + enemy.wobble) * 0.8;
-        moveX = -ny * strafe;
-        moveY = nx * strafe;
-      }
-
-      enemy.fireTimer -= step;
-      if (enemy.fireTimer <= 0 && dist < def.range) {
-        const muzzle = enemy.radius + 2;
-        next.bullets.push({
-          id: nextBulletId,
-          owner: "enemy",
-          kind: "orb",
-          x: enemy.x + nx * muzzle,
-          y: enemy.y + ny * muzzle,
-          vx: nx * def.bulletSpeed,
-          vy: ny * def.bulletSpeed,
-          radius: def.bulletRadius,
-          damage: def.bulletDamage,
-          ttl: def.bulletTtl,
-          age: 0,
-          grazed: false,
-          seed: random(),
+    // Shared status module: damage over time, slow and freeze.
+    const statusTick = tickStatusEffects(enemy.statuses, step, {
+      ccImmune: enemy.ccImmune,
+    });
+    if (statusTick.damage > 0) {
+      enemy.hp -= Math.min(enemy.hp, statusTick.damage);
+      if (enemy.hp <= 0) {
+        next.stats.enemiesDefeated += 1;
+        events.push({
+          type: "enemy-killed",
+          x: enemy.x,
+          y: enemy.y,
+          enemyId: enemy.id,
+          kind: enemy.kind,
         });
-        nextBulletId += 1;
-        next.stats.enemyBulletsSpawned += 1;
-        enemy.fireTimer = def.fireInterval * (0.85 + random() * 0.3);
+        continue;
       }
     }
 
-    const moveLen = Math.hypot(moveX, moveY);
+    const ai = stepEnemyAI(enemy, def, {
+      dt: step,
+      elapsed: next.elapsed,
+      playerX: player.x,
+      playerY: player.y,
+      playerRadius: player.radius,
+      frozen: statusTick.frozen,
+      speedMultiplier: statusTick.speedMultiplier,
+      rng: random,
+    });
+
+    if (ai.orb) {
+      const muzzle = enemy.radius + 2;
+      next.bullets.push({
+        id: nextBulletId,
+        owner: "enemy",
+        kind: "orb",
+        x: enemy.x + ai.orbDirX * muzzle,
+        y: enemy.y + ai.orbDirY * muzzle,
+        vx: ai.orbDirX * def.bulletSpeed,
+        vy: ai.orbDirY * def.bulletSpeed,
+        radius: def.bulletRadius,
+        damage: def.bulletDamage,
+        ttl: def.bulletTtl,
+        age: 0,
+        grazed: false,
+        seed: random(),
+      });
+      nextBulletId += 1;
+      next.stats.enemyBulletsSpawned += 1;
+    }
+
+    const moveLen = Math.hypot(ai.dirX, ai.dirY);
+    let moveX = ai.dirX;
+    let moveY = ai.dirY;
     if (moveLen > 1) {
       moveX /= moveLen;
       moveY /= moveLen;
@@ -816,34 +765,71 @@ export function stepRoomCombat(
       enemy.x,
       enemy.y,
       enemy.radius,
-      moveX * def.speed * step,
-      moveY * def.speed * step,
+      moveX * ai.speed * step + enemy.knockX * step,
+      moveY * ai.speed * step + enemy.knockY * step,
     );
     enemy.vx = (moved.x - enemy.x) / step;
     enemy.vy = (moved.y - enemy.y) / step;
     enemy.x = moved.x;
     enemy.y = moved.y;
+    decayKnockback(enemy, step);
 
-    const distAfter = Math.hypot(player.x - enemy.x, player.y - enemy.y);
-    if (
-      distAfter < enemy.radius + player.radius + 1 &&
-      player.iFrameTimer <= 0 &&
-      player.hurtInvuln <= 0
-    ) {
-      const dealt = Math.min(player.hp, def.contactDamage);
-      player.hp -= dealt;
-      player.hurtInvuln = config.player.hitInvulnerability;
-      player.hitFlash = 1;
-      next.stats.hitsTaken += 1;
-      next.stats.damageTaken += dealt;
+    if (ai.contactDamage > 0) {
+      const distAfter = Math.hypot(player.x - enemy.x, player.y - enemy.y);
+      if (
+        distAfter < enemy.radius + player.radius + 1 &&
+        player.iFrameTimer <= 0 &&
+        player.hurtInvuln <= 0
+      ) {
+        const dealt = Math.min(player.hp, ai.contactDamage);
+        player.hp -= dealt;
+        player.hurtInvuln = config.player.hitInvulnerability;
+        player.hitFlash = 1;
+        next.stats.hitsTaken += 1;
+        next.stats.damageTaken += dealt;
+        events.push({
+          type: "player-hit",
+          x: player.x,
+          y: player.y,
+          damage: dealt,
+          hpAfter: player.hp,
+          source: "contact",
+        });
+      }
+    }
+
+    // Bloater fuse finished: die and hurt the hero if still in the blast.
+    if (ai.explode && enemy.hp > 0) {
+      enemy.hp = 0;
+      next.stats.enemiesDefeated += 1;
       events.push({
-        type: "player-hit",
-        x: player.x,
-        y: player.y,
-        damage: dealt,
-        hpAfter: player.hp,
-        source: "contact",
+        type: "enemy-killed",
+        x: enemy.x,
+        y: enemy.y,
+        enemyId: enemy.id,
+        kind: enemy.kind,
       });
+      const blastDist = Math.hypot(player.x - enemy.x, player.y - enemy.y);
+      if (
+        blastDist <= ai.blastRadius &&
+        player.iFrameTimer <= 0 &&
+        player.hurtInvuln <= 0
+      ) {
+        const dealt = Math.min(player.hp, ai.blastDamage);
+        player.hp -= dealt;
+        player.hurtInvuln = config.player.hitInvulnerability;
+        player.hitFlash = 1;
+        next.stats.hitsTaken += 1;
+        next.stats.damageTaken += dealt;
+        events.push({
+          type: "player-hit",
+          x: player.x,
+          y: player.y,
+          damage: dealt,
+          hpAfter: player.hp,
+          source: "blast",
+        });
+      }
     }
   }
   separateEnemies(next.enemies, solids);
@@ -959,9 +945,16 @@ export function stepRoomCombat(
         }
         hitEnemy = true;
         removed = true;
-        const dealt = Math.min(enemy.hp, b.damage);
+        const hit = resolveDamage({
+          base: b.damage,
+          critChance: config.player.critChance,
+          critMultiplier: config.player.critMultiplier,
+          rng: random,
+        });
+        const dealt = Math.min(enemy.hp, hit.amount);
         enemy.hp -= dealt;
         enemy.hitFlash = 1;
+        applyKnockback(enemy, b.vx, b.vy, config.player.knockback);
         next.stats.shotsHit += 1;
         next.stats.damageDealt += dealt;
         events.push({
@@ -971,6 +964,7 @@ export function stepRoomCombat(
           damage: dealt,
           enemyId: enemy.id,
           kind: enemy.kind,
+          critical: hit.critical,
         });
         if (enemy.hp <= 0) {
           next.stats.enemiesDefeated += 1;
@@ -992,12 +986,24 @@ export function stepRoomCombat(
           next.boss.radius + b.radius
       ) {
         removed = true;
-        const dealt = Math.min(next.boss.hp, b.damage);
+        const bossHit = resolveDamage({
+          base: b.damage,
+          critChance: config.player.critChance,
+          critMultiplier: config.player.critMultiplier,
+          rng: random,
+        });
+        const dealt = Math.min(next.boss.hp, bossHit.amount);
         next.boss.hp -= dealt;
         next.boss.hitFlash = 1;
         next.stats.shotsHit += 1;
         next.stats.damageDealt += dealt;
-        events.push({ type: "boss-hit", x: b.x, y: b.y, damage: dealt });
+        events.push({
+          type: "boss-hit",
+          x: b.x,
+          y: b.y,
+          damage: dealt,
+          critical: bossHit.critical,
+        });
         if (next.boss.hp <= 0) {
           next.stats.enemiesDefeated += 1;
           events.push({

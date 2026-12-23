@@ -35,17 +35,26 @@ import {
   tickStatusEffects,
 } from "./combat";
 import {
-  createEnemyState,
   ENEMY_DEFS,
-  wavePlanFor,
   type EnemyKind,
   type EnemyState,
   type EnemyTargetKind,
 } from "./enemies";
 import { stepEnemyAI } from "./enemyAI";
 import { moveCircleWithSolids } from "./physics";
+import {
+  advanceBullet,
+  bulletHitsCircle,
+  bulletHitsPointRect,
+  bulletOutsideRoom,
+  bulletOverlapsRect,
+  createEnemyOrb,
+  createPlayerBolt,
+} from "./projectiles";
 import { mathRandomRng } from "./rng";
+import { instantiateWave, planRoomWave } from "./roomWaves";
 import { TargetingSystem } from "./targeting";
+import { fireCooldown, weaponFromConfig } from "./weapons";
 import {
   createPatternState,
   stepTurretPatterns,
@@ -315,22 +324,10 @@ function moveWithSolids(
   );
 }
 
-function spawnEnemy(
-  state: RoomCombatState,
-  kind: EnemyKind,
-  point: Vec2,
-  delay: number,
-): EnemyState {
-  const id = state.nextEnemyId;
-  state.nextEnemyId += 1;
-  const enemy = createEnemyState(id, kind, point, delay);
-  state.enemies.push(enemy);
-  return enemy;
-}
-
 /**
  * Lock the room doors and spawn its wave from the room's spawn points.
- * Boss rooms spawn the Warden at the boss spawn point plus two grunt escorts.
+ * Wave composition comes from the pure roomWaves module and the injected RNG.
+ * Boss rooms also place the Warden at the boss spawn point.
  */
 function spawnWave(
   state: RoomCombatState,
@@ -340,14 +337,11 @@ function spawnWave(
   rng: Rng,
 ): void {
   for (const door of room.doors) door.locked = true;
+  if (room.spawnPoints.length === 0) return;
 
-  const points = room.spawnPoints;
-  if (points.length === 0) return;
-  let count = 0;
-  let boss = false;
-
-  if (room.role === "boss") {
-    const spawn = room.bossSpawn ?? room.playerStart;
+  const plan = planRoomWave(room, state.seed, rng);
+  if (plan.boss && plan.bossSpawn) {
+    const spawn = plan.bossSpawn;
     const b = config.boss;
     state.boss = {
       x: spawn.x,
@@ -361,24 +355,17 @@ function spawnWave(
       hitFlash: 0,
     };
     state.bossRoomId = room.id;
-    boss = true;
-    count += 1;
-    const escorts = Math.min(2, points.length);
-    for (let i = 0; i < escorts; i += 1) {
-      spawnEnemy(state, "grunt", points[i], 0.3 + i * 0.3);
-      count += 1;
-    }
-  } else {
-    // Wave composition is drawn from the injected RNG (seeded for Weekly
-    // Tower, Math.random for Story/Endless).
-    const plan = wavePlanFor(state.seed, room.id, rng);
-    for (let i = 0; i < plan.length; i += 1) {
-      spawnEnemy(state, plan[i], points[i % points.length], i * 0.24);
-      count += 1;
-    }
   }
 
-  events.push({ type: "wave-spawned", roomId: room.id, count, boss });
+  const built = instantiateWave(plan, state.nextEnemyId);
+  state.nextEnemyId = built.nextEnemyId;
+  state.enemies.push(...built.enemies);
+  events.push({
+    type: "wave-spawned",
+    roomId: room.id,
+    count: plan.count,
+    boss: plan.boss,
+  });
 }
 
 function separateEnemies(
@@ -645,10 +632,11 @@ export function stepRoomCombat(
           hp: next.boss.hp,
         }
       : null;
+    const weapon = weaponFromConfig(config);
     const target = TargetingSystem.findClosestValidTarget(
       player,
       next.enemies,
-      config.player.boltRange,
+      weapon.range,
       bossTarget,
     );
     const aim = target ? TargetingSystem.aimDirection(player, target) : null;
@@ -656,26 +644,14 @@ export function stepRoomCombat(
       const nx = aim.x;
       const ny = aim.y;
 
-      next.bullets.push({
-        id: nextBulletId,
-        owner: "player",
-        kind: "bolt",
-        x: player.x + nx * (player.radius + 2),
-        y: player.y + ny * (player.radius + 2),
-        vx: nx * config.player.boltSpeed,
-        vy: ny * config.player.boltSpeed,
-        radius: config.player.boltRadius,
-        damage: config.player.boltDamage,
-        ttl: 2.0,
-        age: 0,
-        grazed: true,
-        seed: random(),
-      });
+      next.bullets.push(
+        createPlayerBolt(weapon, nextBulletId, player, nx, ny, random),
+      );
       nextBulletId += 1;
       next.stats.shotsFired += 1;
       player.facingX = nx;
       player.facingY = ny;
-      player.fireTimer = Math.max(0.04, config.player.fireInterval);
+      player.fireTimer = fireCooldown(weapon);
     }
   }
 
@@ -722,22 +698,16 @@ export function stepRoomCombat(
     });
 
     if (ai.orb) {
-      const muzzle = enemy.radius + 2;
-      next.bullets.push({
-        id: nextBulletId,
-        owner: "enemy",
-        kind: "orb",
-        x: enemy.x + ai.orbDirX * muzzle,
-        y: enemy.y + ai.orbDirY * muzzle,
-        vx: ai.orbDirX * def.bulletSpeed,
-        vy: ai.orbDirY * def.bulletSpeed,
-        radius: def.bulletRadius,
-        damage: def.bulletDamage,
-        ttl: def.bulletTtl,
-        age: 0,
-        grazed: false,
-        seed: random(),
-      });
+      next.bullets.push(
+        createEnemyOrb(
+          def,
+          nextBulletId,
+          enemy,
+          ai.orbDirX,
+          ai.orbDirY,
+          random,
+        ),
+      );
       nextBulletId += 1;
       next.stats.enemyBulletsSpawned += 1;
     }
@@ -848,45 +818,28 @@ export function stepRoomCombat(
   const surviving: Bullet[] = [];
 
   for (const bullet of next.bullets) {
-    const b: Bullet = { ...bullet };
-    b.age += step;
-    b.ttl -= step;
-    b.x += b.vx * step;
-    b.y += b.vy * step;
+    const b = advanceBullet(bullet, step);
 
     let removed = b.ttl <= 0;
     let blocked = false;
 
-    if (
-      !removed &&
-      (b.x < -24 || b.x > ROOM_WIDTH + 24 || b.y < -24 || b.y > ROOM_HEIGHT + 24)
-    ) {
+    if (!removed && bulletOutsideRoom(b, ROOM_WIDTH, ROOM_HEIGHT)) {
       removed = true;
     }
 
-    if (!removed) {
-      for (const rect of wallRects) {
-        if (pointInRect(rect, b.x, b.y)) {
-          removed = true;
-          blocked = true;
-          break;
-        }
-      }
+    if (!removed && bulletHitsPointRect(b, wallRects)) {
+      removed = true;
+      blocked = true;
     }
-    if (!removed && !blocked) {
-      for (const rect of gateRects) {
-        if (pointInRect(rect, b.x, b.y)) {
-          removed = true;
-          blocked = true;
-          break;
-        }
-      }
+    if (!removed && !blocked && bulletHitsPointRect(b, gateRects)) {
+      removed = true;
+      blocked = true;
     }
     if (!removed) {
       for (const entry of propHits) {
         const prop = entry.prop;
         if (prop.state === "destroyed") continue;
-        if (!circleIntersectsRect(b.x, b.y, b.radius, entry.rect)) continue;
+        if (!bulletOverlapsRect(b, entry.rect)) continue;
         removed = true;
         blocked = true;
         if (prop.destructible) {
@@ -926,12 +879,7 @@ export function stepRoomCombat(
       let hitEnemy = false;
       for (const enemy of next.enemies) {
         if (enemy.hp <= 0 || enemy.spawnDelay > 0) continue;
-        if (
-          Math.hypot(b.x - enemy.x, b.y - enemy.y) >
-          enemy.radius + b.radius
-        ) {
-          continue;
-        }
+        if (!bulletHitsCircle(b, enemy.x, enemy.y, enemy.radius)) continue;
         hitEnemy = true;
         removed = true;
         const hit = resolveDamage({
@@ -971,8 +919,7 @@ export function stepRoomCombat(
       if (
         !hitEnemy &&
         isBossActive(next, room) &&
-        Math.hypot(b.x - next.boss.x, b.y - next.boss.y) <=
-          next.boss.radius + b.radius
+        bulletHitsCircle(b, next.boss.x, next.boss.y, next.boss.radius)
       ) {
         removed = true;
         const bossHit = resolveDamage({

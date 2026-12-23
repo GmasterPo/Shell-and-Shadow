@@ -284,6 +284,7 @@ export class PixiRenderer {
   /* room nodes */
   private readonly propNodes = new Map<string, PropNode>();
   private readonly enemyNodes = new Map<number, EnemyNode>();
+  private readonly enemyNodePool: EnemyNode[] = [];
 
   /* player */
   private readonly playerNode: Container;
@@ -465,6 +466,8 @@ export class PixiRenderer {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.enemyNodePool.length = 0;
+    this.enemyNodes.clear();
     this.stage.destroy({ children: true });
     for (const texture of this.textureList) {
       texture.destroy(true);
@@ -627,8 +630,7 @@ export class PixiRenderer {
     }
     this.propNodes.clear();
     for (const entry of this.enemyNodes.values()) {
-      entry.node.destroy({ children: true });
-      entry.shadow.destroy();
+      this.releaseEnemyNode(entry);
     }
     this.enemyNodes.clear();
 
@@ -843,6 +845,29 @@ export class PixiRenderer {
     return { node, lift, body, shadow };
   }
 
+  /** Reuse a pooled enemy node (container, lift, body, shadow) or make one. */
+  private acquireEnemyNode(): EnemyNode {
+    const pooled = this.enemyNodePool.pop();
+    if (!pooled) return this.createEnemyNode();
+    pooled.node.visible = true;
+    pooled.node.alpha = 1;
+    pooled.shadow.visible = true;
+    return pooled;
+  }
+
+  /** Hide a dead enemy's node and keep it for reuse; cap the pool at 32. */
+  private releaseEnemyNode(entry: EnemyNode): void {
+    if (this.enemyNodePool.length >= 32) {
+      entry.node.destroy({ children: true });
+      entry.shadow.destroy();
+      return;
+    }
+    entry.node.visible = false;
+    entry.node.alpha = 0;
+    entry.shadow.visible = false;
+    this.enemyNodePool.push(entry);
+  }
+
   private syncEnemies(state: RoomCombatState, time: number): void {
     const tex = this.textures;
     const live = new Set<number>();
@@ -852,7 +877,7 @@ export class PixiRenderer {
       live.add(enemy.id);
       let entry = this.enemyNodes.get(enemy.id);
       if (!entry) {
-        entry = this.createEnemyNode();
+        entry = this.acquireEnemyNode();
         this.enemyNodes.set(enemy.id, entry);
       }
       const def = ENEMY_DEFS[enemy.kind];
@@ -964,8 +989,7 @@ export class PixiRenderer {
 
     for (const [id, entry] of this.enemyNodes) {
       if (live.has(id)) continue;
-      entry.node.destroy({ children: true });
-      entry.shadow.destroy();
+      this.releaseEnemyNode(entry);
       this.enemyNodes.delete(id);
     }
   }

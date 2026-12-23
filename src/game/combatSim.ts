@@ -1,7 +1,13 @@
 import { resolveDamage } from "./combat";
 import type { GameConfig } from "./config";
+import {
+  advanceBullet,
+  bulletHitsCircle,
+  createPlayerBolt,
+} from "./projectiles";
 import { mathRandomRng } from "./rng";
 import { TargetingSystem } from "./targeting";
+import { fireCooldown, weaponFromConfig } from "./weapons";
 
 /**
  * Pure Phase 1 combat core.
@@ -489,10 +495,11 @@ export function stepCombat(
             hp: boss.hp,
           }
         : null;
+    const weapon = weaponFromConfig(config);
     const target = TargetingSystem.findClosestValidTarget(
       player,
       NO_ENEMIES,
-      config.player.boltRange,
+      weapon.range,
       bossTarget,
     );
     const aim = target ? TargetingSystem.aimDirection(player, target) : null;
@@ -500,25 +507,13 @@ export function stepCombat(
       const nx = aim.x;
       const ny = aim.y;
 
-      bullets.push({
-        id: nextBulletId++,
-        owner: "player",
-        kind: "bolt",
-        x: player.x + nx * (player.radius + 2),
-        y: player.y + ny * (player.radius + 2),
-        vx: nx * config.player.boltSpeed,
-        vy: ny * config.player.boltSpeed,
-        radius: config.player.boltRadius,
-        damage: config.player.boltDamage,
-        ttl: 2.2,
-        age: 0,
-        grazed: true,
-        seed: random(),
-      });
+      bullets.push(
+        createPlayerBolt(weapon, nextBulletId++, player, nx, ny, random, 2.2),
+      );
       stats.shotsFired += 1;
       player.facingX = nx;
       player.facingY = ny;
-      player.fireTimer = Math.max(0.04, config.player.fireInterval);
+      player.fireTimer = fireCooldown(weapon);
     }
   }
 
@@ -528,11 +523,7 @@ export function stepCombat(
   let playerDefeated = false;
 
   for (const bullet of state.bullets) {
-    const b: Bullet = { ...bullet };
-    b.age += step;
-    b.ttl -= step;
-    b.x += b.vx * step;
-    b.y += b.vy * step;
+    const b = advanceBullet(bullet, step);
 
     let removed = b.ttl <= 0;
     if (!removed) {
@@ -544,8 +535,7 @@ export function stepCombat(
     }
 
     if (!removed && b.owner === "player") {
-      const dist = Math.hypot(b.x - boss.x, b.y - boss.y);
-      if (dist <= boss.radius + b.radius) {
+      if (bulletHitsCircle(b, boss.x, boss.y, boss.radius)) {
         removed = true;
         if (boss.hp > 0) {
           const hit = resolveDamage({

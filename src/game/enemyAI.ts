@@ -84,6 +84,24 @@ export function stepEnemyAI(
       break;
     }
 
+    case "evasive": {
+      // Fast skirmisher: approaches the hero along a weaving path, so it is
+      // harder to hit with straight shots while still closing in.
+      if (dist > contactDist) {
+        const weave = Math.sin(ctx.elapsed * 7 + enemy.wobble) * 0.65;
+        let mx = nx - ny * weave;
+        let my = ny + nx * weave;
+        const len = Math.hypot(mx, my) || 1;
+        mx /= len;
+        my /= len;
+        result.dirX = mx;
+        result.dirY = my;
+      }
+      result.speed = def.speed * speedMul;
+      result.contactDamage = def.contactDamage;
+      break;
+    }
+
     case "ranged": {
       if (dist < def.preferredMin) {
         result.dirX = -nx;

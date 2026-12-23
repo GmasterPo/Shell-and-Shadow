@@ -998,3 +998,11 @@ export function buildPixelArt(): PixelArt {
     fx: buildFx(),
   };
 }
+
+/**
+ * ProceduralAssets: the single entry point the renderer uses to build all
+ * generated textures at startup. Pure canvas drawing, no Pixi import.
+ */
+export const ProceduralAssets = {
+  build: buildPixelArt,
+} as const;

@@ -49,7 +49,7 @@ insert into public.game_config (id, version, config, active)
 values (
   'phase1',
   1,
-  '{"player":{"speed":132,"iFrameDuration":0.3},"boss":{"maxHp":900},"patterns":{"radial":{"bulletSpeed":112},"burst":{"bulletSpeed":188}}}'::jsonb,
+  '{"player":{"speed":140,"iFrameDuration":0.3},"boss":{"maxHp":900},"patterns":{"radial":{"bulletSpeed":112},"burst":{"bulletSpeed":188}}}'::jsonb,
   true
 )
 on conflict (id) do nothing;

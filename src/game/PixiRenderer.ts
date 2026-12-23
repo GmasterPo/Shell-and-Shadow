@@ -10,7 +10,7 @@ import type { GameConfig } from "./config";
 import type { Effects, TrailPoint } from "./effects";
 import type { ControlsVisual } from "./inputHandler";
 import { ENEMY_DEFS } from "./enemies";
-import { buildPixelArt } from "./pixelArt";
+import { ProceduralAssets } from "./pixelArt";
 import {
   ROOM_HEIGHT,
   ROOM_WIDTH,
@@ -323,7 +323,7 @@ export class PixiRenderer {
     this.backH = backH;
     this.pixelScale = pixelScale;
 
-    this.textures = this.buildTextures(buildPixelArt());
+    this.textures = this.buildTextures(ProceduralAssets.build());
 
     this.stage = new P.Container();
     this.root = new P.Container();
@@ -475,7 +475,9 @@ export class PixiRenderer {
 
   /* --------------------------- textures ---------------------------- */
 
-  private buildTextures(art: ReturnType<typeof buildPixelArt>): TextureSet {
+  private buildTextures(
+    art: ReturnType<typeof ProceduralAssets.build>,
+  ): TextureSet {
     const make = (canvas: HTMLCanvasElement): Texture => {
       const texture = this.P.Texture.from(canvas);
       texture.source.scaleMode = "nearest";
@@ -853,8 +855,9 @@ export class PixiRenderer {
         entry = this.createEnemyNode();
         this.enemyNodes.set(enemy.id, entry);
       }
-      const spitter = enemy.kind === "spitter";
-      const spitterFamily = spitter || enemy.kind === "bloater";
+      const def = ENEMY_DEFS[enemy.kind];
+      const spitter = def.behavior === "ranged";
+      const spitterFamily = spitter || def.behavior === "area";
       const flash = enemy.hitFlash > 0.08;
       const frames = spitterFamily
         ? flash
@@ -880,6 +883,8 @@ export class PixiRenderer {
       let tint = 0xffffff;
       if (frozen) tint = 0xa8e4ff;
       else if (burning) tint = 0xffb27a;
+      else if (enemy.kind === "fast_grunt") tint = 0xa8e0c8;
+      else if (enemy.kind === "heavy_grunt") tint = 0xd99a8a;
       else if (enemy.kind === "charger") tint = 0xffc98c;
       else if (enemy.kind === "bloater") tint = 0xb9e08e;
       entry.body.tint = tint;
@@ -888,7 +893,15 @@ export class PixiRenderer {
       const rise = clamp01(1 - enemy.spawnDelay / 0.45);
       const liftZ = (1 - rise) * 9 + (enemy.hitFlash > 0 ? enemy.hitFlash * 2.2 : 0);
       const kindScale =
-        enemy.kind === "charger" ? 1.08 : enemy.kind === "bloater" ? 1.14 : 1;
+        enemy.kind === "fast_grunt"
+          ? 0.86
+          : enemy.kind === "heavy_grunt"
+            ? 1.32
+            : enemy.kind === "charger"
+              ? 1.08
+              : enemy.kind === "bloater"
+                ? 1.14
+                : 1;
       const grow = (0.72 + 0.28 * rise) * kindScale;
       const flip = enemy.facingX < 0 ? -1 : 1;
       entry.lift.position.set(0, -liftZ);
@@ -914,9 +927,9 @@ export class PixiRenderer {
         });
       }
 
-      // Charger wind-up: amber glow marks the dash telegraph.
-      if (enemy.kind === "charger" && rise >= 1 && enemy.aiPhase === "windup") {
-        const windup = Math.max(0.001, ENEMY_DEFS.charger.chargeWindup);
+      // Charger/Heavy Grunt wind-up: amber glow marks the dash telegraph.
+      if (def.behavior === "charger" && rise >= 1 && enemy.aiPhase === "windup") {
+        const windup = Math.max(0.001, def.chargeWindup);
         const charge = 1 - clamp01(enemy.aiTimer / windup);
         this.frameGlows.push({
           x: enemy.x + enemy.facingX * 5,
@@ -928,10 +941,10 @@ export class PixiRenderer {
       }
 
       // Bloater fuse: a growing glow and ring warn of the blast.
-      if (enemy.kind === "bloater" && rise >= 1 && enemy.aiPhase === "fuse") {
-        const fuse = Math.max(0.001, ENEMY_DEFS.bloater.fuseTime);
+      if (def.behavior === "area" && rise >= 1 && enemy.aiPhase === "fuse") {
+        const fuse = Math.max(0.001, def.fuseTime);
         const charge = 1 - clamp01(enemy.aiTimer / fuse);
-        const radius = ENEMY_DEFS.bloater.blastRadius;
+        const radius = def.blastRadius;
         this.frameGlows.push({
           x: enemy.x,
           y: enemy.y - 6,

@@ -97,3 +97,14 @@ export function aimDirection(from: Vec2, to: Vec2): Vec2 | null {
   if (length < 0.0001) return null;
   return { x: dx / length, y: dy / length };
 }
+
+/**
+ * Public targeting interface. Player, input and weapon code never pick
+ * targets directly; they call TargetingSystem so target rules live in one
+ * place and stay independent of rendering.
+ */
+export const TargetingSystem = {
+  isTargetValid,
+  findClosestValidTarget,
+  aimDirection,
+} as const;

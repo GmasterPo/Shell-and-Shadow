@@ -1,6 +1,7 @@
+import { resolveDamage } from "./combat";
 import type { GameConfig } from "./config";
 import { mathRandomRng } from "./rng";
-import { aimDirection, findClosestValidTarget } from "./targeting";
+import { TargetingSystem } from "./targeting";
 
 /**
  * Pure Phase 1 combat core.
@@ -488,13 +489,13 @@ export function stepCombat(
             hp: boss.hp,
           }
         : null;
-    const target = findClosestValidTarget(
+    const target = TargetingSystem.findClosestValidTarget(
       player,
       NO_ENEMIES,
       config.player.boltRange,
       bossTarget,
     );
-    const aim = target ? aimDirection(player, target) : null;
+    const aim = target ? TargetingSystem.aimDirection(player, target) : null;
     if (aim) {
       const nx = aim.x;
       const ny = aim.y;
@@ -547,7 +548,13 @@ export function stepCombat(
       if (dist <= boss.radius + b.radius) {
         removed = true;
         if (boss.hp > 0) {
-          const dealt = Math.min(boss.hp, b.damage);
+          const hit = resolveDamage({
+            base: b.damage,
+            critChance: config.player.critChance,
+            critMultiplier: config.player.critMultiplier,
+            rng: random,
+          });
+          const dealt = Math.min(boss.hp, hit.amount);
           boss.hp -= dealt;
           boss.hitFlash = 1;
           stats.shotsHit += 1;

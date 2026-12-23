@@ -337,7 +337,11 @@ function placeEnemy(state: RoomCombatState, kind: EnemyKind, dx: number, dy = 0,
     s = res.state;
     moved += Math.abs(s.player.x - beforeX);
   }
-  check("continuous fire while moving", s.stats.shotsFired - shots >= 7, `shots=${s.stats.shotsFired - shots}`);
+  // 2 seconds of holding attack at the configured interval: shots at t=0,
+  // 0.35, 0.70, ... so the count matches floor(duration / interval).
+  const minShots = Math.floor(2 / DEFAULT_CONFIG.player.fireInterval);
+  check("continuous fire while moving", s.stats.shotsFired - shots >= minShots, `shots=${s.stats.shotsFired - shots}`);
+  check("fire rate respects weapon interval", s.stats.shotsFired - shots <= minShots + 1, `shots=${s.stats.shotsFired - shots}`);
   check("movement continues while firing", moved > 20);
   shots = s.stats.shotsFired;
   const stopped = run(s, DEFAULT_CONFIG, 30, false, rng);

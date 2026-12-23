@@ -1,9 +1,14 @@
+import { circleIntersectsRect, pointInRect } from "./physics";
 import {
   createSeededRng,
   mathRandomRng,
   randomSeed,
   type Rng,
 } from "./rng";
+
+// Collision helpers live in the independent physics module. Re-exported for
+// existing callers that import them from roomGenerator.
+export { circleIntersectsRect, pointInRect };
 
 /**
  * RoomGenerator: pure TypeScript room and dungeon generation for the 2.5D
@@ -91,7 +96,7 @@ export type RoomTemplate = {
 export const ROOM_TEMPLATES: Record<RoomTemplateId, RoomTemplate> = {
   "open-arena": {
     id: "open-arena",
-    name: "Open arena",
+    name: "Open Arena",
     blurb: "Open floor with four corner pillars.",
     pitRects: [],
     bridgeRects: [],
@@ -104,7 +109,7 @@ export const ROOM_TEMPLATES: Record<RoomTemplateId, RoomTemplate> = {
   },
   "twin-hallway": {
     id: "twin-hallway",
-    name: "Twin cover hallway",
+    name: "Cover Hallway",
     blurb: "Two rows of flip-able cover tables frame a central hallway.",
     pitRects: [],
     bridgeRects: [],
@@ -119,7 +124,7 @@ export const ROOM_TEMPLATES: Record<RoomTemplateId, RoomTemplate> = {
   },
   "pit-bridges": {
     id: "pit-bridges",
-    name: "Pit and bridges",
+    name: "Central Pit",
     blurb: "A central pit crossed by two bridges.",
     pitRects: [{ x: 7, y: 5, w: 8, h: 5 }],
     bridgeRects: [
@@ -130,7 +135,7 @@ export const ROOM_TEMPLATES: Record<RoomTemplateId, RoomTemplate> = {
   },
   "staggered-crates": {
     id: "staggered-crates",
-    name: "Staggered crates",
+    name: "Staggered Cover",
     blurb: "Staggered crate stacks break sight lines.",
     pitRects: [],
     bridgeRects: [],
@@ -147,7 +152,7 @@ export const ROOM_TEMPLATES: Record<RoomTemplateId, RoomTemplate> = {
   },
   "corner-cover": {
     id: "corner-cover",
-    name: "Corner cover",
+    name: "Corner Cover",
     blurb: "Crate corners and two sentinel pillars.",
     pitRects: [],
     bridgeRects: [],
@@ -614,28 +619,6 @@ export function isSolidTile(tile: TileType | null): boolean {
 
 export function isWalkableTile(tile: TileType | null): boolean {
   return tile === TileType.FLOOR || tile === TileType.DOOR;
-}
-
-export function pointInRect(rect: Rect, x: number, y: number): boolean {
-  return (
-    x >= rect.x &&
-    x <= rect.x + rect.width &&
-    y >= rect.y &&
-    y <= rect.y + rect.height
-  );
-}
-
-export function circleIntersectsRect(
-  cx: number,
-  cy: number,
-  radius: number,
-  rect: Rect,
-): boolean {
-  const nx = Math.max(rect.x, Math.min(cx, rect.x + rect.width));
-  const ny = Math.max(rect.y, Math.min(cy, rect.y + rect.height));
-  const dx = cx - nx;
-  const dy = cy - ny;
-  return dx * dx + dy * dy <= radius * radius;
 }
 
 function fillTiles(

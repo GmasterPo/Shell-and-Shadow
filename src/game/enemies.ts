@@ -1,5 +1,5 @@
 import type { StatusEffectState } from "./combat";
-import { hashSeed } from "./rng";
+import { hashSeed, type Rng } from "./rng";
 
 /**
  * Data-driven enemy catalog and state. Pure data and small factories: no
@@ -8,9 +8,20 @@ import { hashSeed } from "./rng";
  * only need a new entry here.
  */
 
-export type EnemyKind = "grunt" | "spitter" | "charger" | "bloater";
+export type EnemyKind =
+  | "grunt"
+  | "fast_grunt"
+  | "spitter"
+  | "heavy_grunt"
+  | "charger"
+  | "bloater";
 export type EnemyTargetKind = EnemyKind | "warden";
-export type EnemyBehavior = "chase" | "ranged" | "charger" | "area";
+export type EnemyBehavior =
+  | "chase"
+  | "evasive"
+  | "ranged"
+  | "charger"
+  | "area";
 
 /** Per-enemy AI phase for telegraphed attacks. */
 export type EnemyAIPhase = "idle" | "windup" | "dash" | "recover" | "fuse";
@@ -82,18 +93,30 @@ export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
     ...NO_CHARGE,
     ...NO_AREA,
     kind: "grunt",
-    name: "Grunt",
+    name: "Basic Grunt",
     behavior: "chase",
     hp: 26,
     speed: 48,
     radius: 8,
     contactDamage: 8,
   },
+  fast_grunt: {
+    ...NO_RANGED,
+    ...NO_CHARGE,
+    ...NO_AREA,
+    kind: "fast_grunt",
+    name: "Fast Grunt",
+    behavior: "evasive",
+    hp: 16,
+    speed: 86,
+    radius: 7,
+    contactDamage: 6,
+  },
   spitter: {
     ...NO_CHARGE,
     ...NO_AREA,
     kind: "spitter",
-    name: "Spitter",
+    name: "Ranged Grunt",
     behavior: "ranged",
     hp: 20,
     speed: 34,
@@ -107,6 +130,23 @@ export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
     preferredMin: 70,
     preferredMax: 120,
     range: 190,
+  },
+  heavy_grunt: {
+    ...NO_RANGED,
+    ...NO_AREA,
+    kind: "heavy_grunt",
+    name: "Heavy Grunt",
+    behavior: "charger",
+    hp: 70,
+    speed: 28,
+    radius: 11,
+    contactDamage: 12,
+    chargeRange: 115,
+    chargeWindup: 0.8,
+    chargeSpeed: 155,
+    chargeDuration: 0.5,
+    chargeRecover: 1.6,
+    chargeDamage: 18,
   },
   charger: {
     ...NO_RANGED,
@@ -213,12 +253,27 @@ export function createEnemyState(
  * from (and shifting) the combat RNG stream.
  */
 export const WAVE_PLANS: readonly (readonly EnemyKind[])[] = [
-  ["grunt", "grunt", "spitter", "grunt"],
+  // Milestone 1 core archetypes: Basic, Fast, Ranged and Heavy Grunts.
+  ["grunt", "fast_grunt", "spitter", "grunt"],
+  ["grunt", "heavy_grunt", "spitter", "fast_grunt"],
+  ["fast_grunt", "grunt", "spitter", "heavy_grunt"],
+  // Extra Phase 1 archetypes stay available in later plan variants.
   ["grunt", "charger", "spitter", "grunt"],
   ["bloater", "grunt", "spitter", "charger"],
 ];
 
-export function wavePlanFor(seed: string, roomId: string): EnemyKind[] {
-  const index = hashSeed(`${seed}:wave:${roomId}`) % WAVE_PLANS.length;
+/**
+ * Pick a wave plan with the injected RNG (all enemy spawning uses the
+ * caller's Rng). Without an rng, a stable seed hash keeps saved/replayed
+ * rooms reproducible for tooling and tests.
+ */
+export function wavePlanFor(
+  seed: string,
+  roomId: string,
+  rng?: Rng,
+): EnemyKind[] {
+  const index = rng
+    ? Math.min(WAVE_PLANS.length - 1, Math.floor(rng() * WAVE_PLANS.length))
+    : hashSeed(`${seed}:wave:${roomId}`) % WAVE_PLANS.length;
   return [...WAVE_PLANS[index]];
 }

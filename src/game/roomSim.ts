@@ -43,8 +43,9 @@ import {
   type EnemyTargetKind,
 } from "./enemies";
 import { stepEnemyAI } from "./enemyAI";
+import { moveCircleWithSolids } from "./physics";
 import { mathRandomRng } from "./rng";
-import { aimDirection, findClosestValidTarget } from "./targeting";
+import { TargetingSystem } from "./targeting";
 import {
   createPatternState,
   stepTurretPatterns,
@@ -293,10 +294,7 @@ function movementSolids(room: Room): Rect[] {
   ];
 }
 
-/**
- * Axis-separated AABB movement against a set of solid rectangles. Clamping
- * straight to the blocking edge keeps travel independent of frame rate.
- */
+/** Room-bounded wrapper around the independent physics collision module. */
 function moveWithSolids(
   solids: Rect[],
   x: number,
@@ -305,27 +303,16 @@ function moveWithSolids(
   dx: number,
   dy: number,
 ): Vec2 {
-  let nx = x + dx;
-  if (dx !== 0) {
-    for (const r of solids) {
-      if (y + half <= r.y || y - half >= r.y + r.height) continue;
-      if (nx + half <= r.x || nx - half >= r.x + r.width) continue;
-      nx = dx > 0 ? Math.min(nx, r.x - half) : Math.max(nx, r.x + r.width + half);
-    }
-  }
-
-  let ny = y + dy;
-  if (dy !== 0) {
-    for (const r of solids) {
-      if (nx + half <= r.x || nx - half >= r.x + r.width) continue;
-      if (ny + half <= r.y || ny - half >= r.y + r.height) continue;
-      ny = dy > 0 ? Math.min(ny, r.y - half) : Math.max(ny, r.y + r.height + half);
-    }
-  }
-
-  nx = Math.max(half, Math.min(ROOM_WIDTH - half, nx));
-  ny = Math.max(half, Math.min(ROOM_HEIGHT - half, ny));
-  return { x: nx, y: ny };
+  return moveCircleWithSolids(
+    solids,
+    x,
+    y,
+    half,
+    dx,
+    dy,
+    ROOM_WIDTH,
+    ROOM_HEIGHT,
+  );
 }
 
 function spawnEnemy(
@@ -350,6 +337,7 @@ function spawnWave(
   room: Room,
   config: GameConfig,
   events: RoomCombatEvent[],
+  rng: Rng,
 ): void {
   for (const door of room.doors) door.locked = true;
 
@@ -381,8 +369,9 @@ function spawnWave(
       count += 1;
     }
   } else {
-    // Deterministic per-room composition from the data-driven wave plans.
-    const plan = wavePlanFor(state.seed, room.id);
+    // Wave composition is drawn from the injected RNG (seeded for Weekly
+    // Tower, Math.random for Story/Endless).
+    const plan = wavePlanFor(state.seed, room.id, rng);
     for (let i = 0; i < plan.length; i += 1) {
       spawnEnemy(state, plan[i], points[i % points.length], i * 0.24);
       count += 1;
@@ -656,13 +645,13 @@ export function stepRoomCombat(
           hp: next.boss.hp,
         }
       : null;
-    const target = findClosestValidTarget(
+    const target = TargetingSystem.findClosestValidTarget(
       player,
       next.enemies,
       config.player.boltRange,
       bossTarget,
     );
-    const aim = target ? aimDirection(player, target) : null;
+    const aim = target ? TargetingSystem.aimDirection(player, target) : null;
     if (aim) {
       const nx = aim.x;
       const ny = aim.y;
@@ -1138,7 +1127,7 @@ export function stepRoomCombat(
         template: target.template,
         locked,
       });
-      if (locked) spawnWave(next, target, config, events);
+      if (locked) spawnWave(next, target, config, events, random);
       break;
     }
   }

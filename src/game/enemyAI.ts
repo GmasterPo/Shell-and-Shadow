@@ -67,7 +67,12 @@ export function stepEnemyAI(
   enemy.facingY = ny;
 
   // Frozen enemies keep their timers paused and cannot act.
-  if (ctx.frozen) return result;
+  if (ctx.frozen) {
+    enemy.aiState = "stunned";
+    return result;
+  }
+
+  enemy.aiState = "searching";
 
   const dt = ctx.dt;
   const speedMul = Math.max(0, ctx.speedMultiplier);
@@ -78,6 +83,9 @@ export function stepEnemyAI(
       if (dist > contactDist) {
         result.dirX = nx;
         result.dirY = ny;
+        enemy.aiState = "pursuing";
+      } else {
+        enemy.aiState = "attacking";
       }
       result.speed = def.speed * speedMul;
       result.contactDamage = def.contactDamage;
@@ -85,8 +93,8 @@ export function stepEnemyAI(
     }
 
     case "evasive": {
-      // Fast skirmisher: approaches the hero along a weaving path, so it is
-      // harder to hit with straight shots while still closing in.
+      // Fast skirmisher: approaches the hero along a weaving path and circles
+      // around the hero at contact range to surround and cut off escape.
       if (dist > contactDist) {
         const weave = Math.sin(ctx.elapsed * 7 + enemy.wobble) * 0.65;
         let mx = nx - ny * weave;
@@ -96,6 +104,12 @@ export function stepEnemyAI(
         my /= len;
         result.dirX = mx;
         result.dirY = my;
+        enemy.aiState = "pursuing";
+      } else {
+        const side = enemy.wobble >= 0 ? 1 : -1;
+        result.dirX = -ny * side;
+        result.dirY = nx * side;
+        enemy.aiState = "attacking";
       }
       result.speed = def.speed * speedMul;
       result.contactDamage = def.contactDamage;
@@ -106,13 +120,16 @@ export function stepEnemyAI(
       if (dist < def.preferredMin) {
         result.dirX = -nx;
         result.dirY = -ny;
+        enemy.aiState = "repositioning";
       } else if (dist > def.preferredMax) {
         result.dirX = nx;
         result.dirY = ny;
+        enemy.aiState = "pursuing";
       } else {
         const strafe = Math.sin(ctx.elapsed * 1.3 + enemy.wobble) * 0.8;
         result.dirX = -ny * strafe;
         result.dirY = nx * strafe;
+        enemy.aiState = "attacking";
       }
       result.speed = def.speed * speedMul;
       result.contactDamage = def.contactDamage;
@@ -122,6 +139,7 @@ export function stepEnemyAI(
         result.orb = true;
         result.orbDirX = nx;
         result.orbDirY = ny;
+        enemy.aiState = "attacking";
         enemy.fireTimer = def.fireInterval * (0.85 + ctx.rng() * 0.3);
       }
       break;
@@ -129,6 +147,7 @@ export function stepEnemyAI(
 
     case "charger": {
       if (enemy.aiPhase === "windup") {
+        enemy.aiState = "attacking";
         enemy.aiTimer -= dt;
         if (enemy.aiTimer <= 0) {
           enemy.aiPhase = "dash";
@@ -139,6 +158,7 @@ export function stepEnemyAI(
           enemy.facingY = ny;
         }
       } else if (enemy.aiPhase === "dash") {
+        enemy.aiState = "attacking";
         enemy.aiTimer -= dt;
         enemy.facingX = enemy.chargeDirX;
         enemy.facingY = enemy.chargeDirY;
@@ -151,6 +171,7 @@ export function stepEnemyAI(
           enemy.aiTimer = def.chargeRecover;
         }
       } else if (enemy.aiPhase === "recover") {
+        enemy.aiState = "repositioning";
         enemy.aiTimer -= dt;
         result.contactDamage = def.contactDamage;
         if (enemy.aiTimer <= 0) enemy.aiPhase = "idle";
@@ -158,11 +179,15 @@ export function stepEnemyAI(
         result.contactDamage = def.contactDamage;
         if (dist <= def.chargeRange && dist > contactDist + 4) {
           enemy.aiPhase = "windup";
+          enemy.aiState = "attacking";
           enemy.aiTimer = def.chargeWindup;
         } else if (dist > contactDist) {
           result.dirX = nx;
           result.dirY = ny;
           result.speed = def.speed * speedMul;
+          enemy.aiState = "pursuing";
+        } else {
+          enemy.aiState = "attacking";
         }
       }
       break;
@@ -170,6 +195,7 @@ export function stepEnemyAI(
 
     case "area": {
       if (enemy.aiPhase === "fuse") {
+        enemy.aiState = "attacking";
         enemy.aiTimer -= dt;
         if (enemy.aiTimer <= 0) {
           enemy.aiPhase = "idle";
@@ -178,14 +204,17 @@ export function stepEnemyAI(
         }
       } else if (dist <= def.fuseRange) {
         enemy.aiPhase = "fuse";
+        enemy.aiState = "attacking";
         enemy.aiTimer = def.fuseTime;
       } else if (dist > contactDist) {
         result.dirX = nx;
         result.dirY = ny;
         result.speed = def.speed * speedMul;
         result.contactDamage = def.contactDamage;
+        enemy.aiState = "pursuing";
       } else {
         result.contactDamage = def.contactDamage;
+        enemy.aiState = "attacking";
       }
       break;
     }

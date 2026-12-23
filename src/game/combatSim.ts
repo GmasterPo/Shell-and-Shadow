@@ -37,6 +37,8 @@ export type Bullet = {
   ttl: number;
   age: number;
   grazed: boolean;
+  /** Extra enemies a player bolt can pass through after its first hit. */
+  penetration?: number;
   seed: number;
 };
 
@@ -146,13 +148,19 @@ function clamp01(value: number): number {
  * Position depends only on progress, so the roll covers the same distance
  * at any frame rate.
  */
-export function rollTravel(progress: number, speed: number, duration: number): number {
+export function rollTravel(
+  progress: number,
+  speed: number,
+  duration: number,
+  distance?: number,
+): number {
   const p = clamp01(progress);
-  return (
-    speed *
-    duration *
-    (ROLL_SPEED_FLOOR * p + (1 - ROLL_SPEED_FLOOR) * (p - (p * p) / 2))
-  );
+  const curve = ROLL_SPEED_FLOOR * p + (1 - ROLL_SPEED_FLOOR) * (p - (p * p) / 2);
+  if (distance !== undefined && distance >= 0) {
+    const total = ROLL_SPEED_FLOOR + (1 - ROLL_SPEED_FLOOR) * 0.5;
+    return distance * (curve / total);
+  }
+  return speed * duration * curve;
 }
 
 /**
@@ -396,8 +404,8 @@ export function stepCombat(
     const prevProgress = prevElapsed / duration;
     const progress = nextElapsed / duration;
     const stepDistance =
-      rollTravel(progress, config.player.rollSpeed, duration) -
-      rollTravel(prevProgress, config.player.rollSpeed, duration);
+      rollTravel(progress, config.player.rollSpeed, duration, config.player.rollDistance) -
+      rollTravel(prevProgress, config.player.rollSpeed, duration, config.player.rollDistance);
     const moved = slideInArena(
       player.x,
       player.y,

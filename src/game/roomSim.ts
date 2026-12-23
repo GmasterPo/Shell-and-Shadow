@@ -41,7 +41,13 @@ import {
   type EnemyTargetKind,
 } from "./enemies";
 import { stepEnemyAI } from "./enemyAI";
-import { moveCircleWithSolids } from "./physics";
+import {
+  createLootDropEvent,
+  dropTableForEnemy,
+  LOOT_DROP_TABLES,
+  type LootDropEvent,
+} from "./lootEvents";
+import { SpatialHash, moveCircleWithSolids } from "./physics";
 import {
   advanceBullet,
   bulletHitsCircle,
@@ -54,7 +60,11 @@ import {
 import { mathRandomRng } from "./rng";
 import { instantiateWave, planRoomWave } from "./roomWaves";
 import { TargetingSystem } from "./targeting";
-import { fireCooldown, weaponFromConfig } from "./weapons";
+import {
+  fireCooldown,
+  FiringPatternSystem,
+  weaponFromConfig,
+} from "./weapons";
 import {
   createPatternState,
   stepTurretPatterns,
@@ -150,6 +160,7 @@ export type RoomCombatEvent =
       damage: number;
       critical?: boolean;
     }
+  | ({ type: "loot-drop" } & LootDropEvent)
   | { type: "prop-hit"; x: number; y: number; propId: string; kind: PropKind }
   | {
       type: "prop-destroyed";
@@ -368,6 +379,35 @@ function spawnWave(
   });
 }
 
+/** Central loot-drop event path for enemies, bosses and broken props. */
+function pushLootDrop(
+  events: RoomCombatEvent[],
+  room: Room,
+  sourceId: number | string,
+  sourceType: LootDropEvent["sourceType"],
+  sourceKind: string,
+  x: number,
+  y: number,
+  dropTableId: string,
+  random: Rng,
+): void {
+  const drop = createLootDropEvent({
+    sourceId,
+    sourceType,
+    sourceKind,
+    x,
+    y,
+    dropTableId,
+    rng: random,
+    context: {
+      roomId: room.id,
+      roomTemplate: room.template,
+      roomRole: room.role,
+    },
+  });
+  events.push({ type: "loot-drop", ...drop });
+}
+
 function separateEnemies(
   enemies: EnemyState[],
   solids: Rect[],
@@ -498,8 +538,8 @@ export function stepRoomCombat(
     const prevProgress = prevElapsed / duration;
     const progress = nextElapsed / duration;
     const stepDistance =
-      rollTravel(progress, config.player.rollSpeed, duration) -
-      rollTravel(prevProgress, config.player.rollSpeed, duration);
+      rollTravel(progress, config.player.rollSpeed, duration, config.player.rollDistance) -
+      rollTravel(prevProgress, config.player.rollSpeed, duration, config.player.rollDistance);
     const moved = moveWithSolids(
       solids,
       player.x,
@@ -644,10 +684,24 @@ export function stepRoomCombat(
       const nx = aim.x;
       const ny = aim.y;
 
-      next.bullets.push(
-        createPlayerBolt(weapon, nextBulletId, player, nx, ny, random),
-      );
-      nextBulletId += 1;
+      const pattern = FiringPatternSystem.resolve(weapon.firingPattern);
+      for (const shot of pattern.shots) {
+        const dir = FiringPatternSystem.rotate(nx, ny, shot.angleOffset);
+        next.bullets.push(
+          createPlayerBolt(
+            weapon,
+            nextBulletId,
+            player,
+            dir.x,
+            dir.y,
+            random,
+            weapon.projectileTtl,
+            shot.damageScale,
+            shot.speedScale,
+          ),
+        );
+        nextBulletId += 1;
+      }
       next.stats.shotsFired += 1;
       player.facingX = nx;
       player.facingY = ny;
@@ -660,6 +714,7 @@ export function stepRoomCombat(
     if (enemy.hp <= 0) continue;
     if (enemy.spawnDelay > 0) {
       enemy.spawnDelay = Math.max(0, enemy.spawnDelay - step);
+      enemy.aiState = "idle";
       continue;
     }
     enemy.hitFlash = Math.max(0, enemy.hitFlash - step * 5);
@@ -674,6 +729,7 @@ export function stepRoomCombat(
     if (statusTick.damage > 0) {
       enemy.hp -= Math.min(enemy.hp, statusTick.damage);
       if (enemy.hp <= 0) {
+        enemy.aiState = "dead";
         next.stats.enemiesDefeated += 1;
         events.push({
           type: "enemy-killed",
@@ -682,6 +738,17 @@ export function stepRoomCombat(
           enemyId: enemy.id,
           kind: enemy.kind,
         });
+        pushLootDrop(
+          events,
+          room,
+          enemy.id,
+          "enemy",
+          enemy.kind,
+          enemy.x,
+          enemy.y,
+          dropTableForEnemy(enemy.kind),
+          random,
+        );
         continue;
       }
     }
@@ -760,6 +827,7 @@ export function stepRoomCombat(
     // Bloater fuse finished: die and hurt the hero if still in the blast.
     if (ai.explode && enemy.hp > 0) {
       enemy.hp = 0;
+      enemy.aiState = "dead";
       next.stats.enemiesDefeated += 1;
       events.push({
         type: "enemy-killed",
@@ -768,6 +836,17 @@ export function stepRoomCombat(
         enemyId: enemy.id,
         kind: enemy.kind,
       });
+      pushLootDrop(
+        events,
+        room,
+        enemy.id,
+        "enemy",
+        enemy.kind,
+        enemy.x,
+        enemy.y,
+        dropTableForEnemy(enemy.kind),
+        random,
+      );
       const blastDist = Math.hypot(player.x - enemy.x, player.y - enemy.y);
       if (
         blastDist <= ai.blastRadius &&
@@ -815,6 +894,26 @@ export function stepRoomCombat(
     prop,
     rect: prop.collision,
   }));
+  // Spatial hash broadphase for projectile versus enemy queries.
+  type EnemyHitBody = {
+    x: number;
+    y: number;
+    radius: number;
+    enemy: EnemyState;
+    order: number;
+  };
+  const enemyHash = new SpatialHash<EnemyHitBody>(32);
+  for (let i = 0; i < next.enemies.length; i += 1) {
+    const enemy = next.enemies[i];
+    if (enemy.hp <= 0 || enemy.spawnDelay > 0) continue;
+    enemyHash.insert({
+      x: enemy.x,
+      y: enemy.y,
+      radius: enemy.radius,
+      enemy,
+      order: i,
+    });
+  }
   const surviving: Bullet[] = [];
 
   for (const bullet of next.bullets) {
@@ -860,8 +959,19 @@ export function stepRoomCombat(
               y: prop.y - prop.depth / 2,
               propId: prop.id,
               kind: prop.kind,
-              barrel: true,
+              barrel: prop.kind === "barrel",
             });
+            pushLootDrop(
+              events,
+              room,
+              prop.id,
+              "prop",
+              prop.kind,
+              prop.x,
+              prop.y - prop.depth / 2,
+              LOOT_DROP_TABLES.breakableProp,
+              random,
+            );
           }
         }
         break;
@@ -877,11 +987,14 @@ export function stepRoomCombat(
 
     if (b.owner === "player") {
       let hitEnemy = false;
-      for (const enemy of next.enemies) {
+      let pierceLeft = b.penetration ?? 0;
+      const candidates = enemyHash.query(b.x, b.y, b.radius);
+      candidates.sort((a, c) => a.order - c.order);
+      for (const candidate of candidates) {
+        const enemy = candidate.enemy;
         if (enemy.hp <= 0 || enemy.spawnDelay > 0) continue;
         if (!bulletHitsCircle(b, enemy.x, enemy.y, enemy.radius)) continue;
         hitEnemy = true;
-        removed = true;
         const hit = resolveDamage({
           base: b.damage,
           critChance: config.player.critChance,
@@ -891,6 +1004,7 @@ export function stepRoomCombat(
         const dealt = Math.min(enemy.hp, hit.amount);
         enemy.hp -= dealt;
         enemy.hitFlash = 1;
+        enemy.aiState = enemy.hp <= 0 ? "dead" : "taking_damage";
         applyKnockback(enemy, b.vx, b.vy, config.player.knockback);
         next.stats.shotsHit += 1;
         next.stats.damageDealt += dealt;
@@ -912,8 +1026,24 @@ export function stepRoomCombat(
             enemyId: enemy.id,
             kind: enemy.kind,
           });
+          pushLootDrop(
+            events,
+            room,
+            enemy.id,
+            "enemy",
+            enemy.kind,
+            enemy.x,
+            enemy.y,
+            dropTableForEnemy(enemy.kind),
+            random,
+          );
         }
-        break;
+        if (pierceLeft > 0) {
+          pierceLeft -= 1;
+        } else {
+          removed = true;
+          break;
+        }
       }
 
       if (
@@ -949,6 +1079,17 @@ export function stepRoomCombat(
             enemyId: -1,
             kind: "warden",
           });
+          pushLootDrop(
+            events,
+            room,
+            -1,
+            "boss",
+            "warden",
+            next.boss.x,
+            next.boss.y,
+            dropTableForEnemy("warden"),
+            random,
+          );
           next.bossRoomId = null;
         }
       }

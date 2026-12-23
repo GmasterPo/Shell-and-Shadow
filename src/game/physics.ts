@@ -94,3 +94,91 @@ export function moveCircleWithSolids(
   ny = Math.max(half, Math.min(boundsHeight - half, ny));
   return { x: nx, y: ny };
 }
+
+export type SpatialBody = {
+  x: number;
+  y: number;
+  radius: number;
+};
+
+/**
+ * SpatialHash: uniform grid broadphase for circular bodies. Query with a
+ * circle to get nearby candidates without checking every entity. Uses cell
+ * buckets stored in a Map, so clearing and reusing one hash per step creates
+ * no per-frame arrays for unused cells.
+ */
+export class SpatialHash<T extends SpatialBody> {
+  private readonly cells = new Map<string, T[]>();
+  private readonly cellSize: number;
+
+  constructor(cellSize = 32) {
+    this.cellSize = Math.max(8, cellSize);
+  }
+
+  clear(): void {
+    this.cells.clear();
+  }
+
+  private cellCoord(value: number): number {
+    return Math.floor(value / this.cellSize);
+  }
+
+  private key(cx: number, cy: number): string {
+    return `${cx},${cy}`;
+  }
+
+  insert(item: T): void {
+    const minX = this.cellCoord(item.x - item.radius);
+    const maxX = this.cellCoord(item.x + item.radius);
+    const minY = this.cellCoord(item.y - item.radius);
+    const maxY = this.cellCoord(item.y + item.radius);
+    for (let cy = minY; cy <= maxY; cy += 1) {
+      for (let cx = minX; cx <= maxX; cx += 1) {
+        const key = this.key(cx, cy);
+        let bucket = this.cells.get(key);
+        if (!bucket) {
+          bucket = [];
+          this.cells.set(key, bucket);
+        }
+        bucket.push(item);
+      }
+    }
+  }
+
+  /** Collect bodies whose circle may overlap the query circle. */
+  query(x: number, y: number, radius: number, out: T[] = []): T[] {
+    const minX = this.cellCoord(x - radius);
+    const maxX = this.cellCoord(x + radius);
+    const minY = this.cellCoord(y - radius);
+    const maxY = this.cellCoord(y + radius);
+    for (let cy = minY; cy <= maxY; cy += 1) {
+      for (let cx = minX; cx <= maxX; cx += 1) {
+        const bucket = this.cells.get(this.key(cx, cy));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i += 1) {
+          if (!out.includes(bucket[i])) out.push(bucket[i]);
+        }
+      }
+    }
+    return out;
+  }
+}
+
+/** Named physics entry point: shared pure motion and overlap helpers. */
+export const PhysicsSystem = {
+  pointInRect,
+  circleIntersectsRect,
+  circlesOverlap,
+  moveCircleWithSolids,
+  SpatialHash,
+} as const;
+
+/** Named collision entry point for adjacent-body queries and overlap tests. */
+export const CollisionSystem = {
+  circlesOverlap,
+  circleIntersectsRect,
+  SpatialHash,
+  queryCircle<T extends SpatialBody>(hash: SpatialHash<T>, body: SpatialBody): T[] {
+    return hash.query(body.x, body.y, body.radius);
+  },
+} as const;

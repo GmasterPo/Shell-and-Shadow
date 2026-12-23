@@ -26,6 +26,35 @@ export type EnemyBehavior =
 /** Per-enemy AI phase for telegraphed attacks. */
 export type EnemyAIPhase = "idle" | "windup" | "dash" | "recover" | "fuse";
 
+/** High-level AI lifecycle state, readable by debug tools and future behaviors. */
+export type EnemyAIState =
+  | "idle"
+  | "searching"
+  | "pursuing"
+  | "repositioning"
+  | "attacking"
+  | "taking_damage"
+  | "stunned"
+  | "dead";
+
+/**
+ * Reusable elite-ready modifier interface. Modifiers are pure data; define
+ * them here or in future elite tables and apply them through
+ * `applyEnemyModifiers` without changing AI code.
+ */
+export type EnemyModifier = {
+  id: string;
+  hpMul?: number;
+  damageMul?: number;
+  speedMul?: number;
+  attackSpeedMul?: number;
+  /** Flat damage reduction per hit, clamped at 0. */
+  armor?: number;
+  /** Multiplier on incoming damage (0.8 = 20% resistance). */
+  resistance?: number;
+  specialAbilities?: string[];
+};
+
 export type EnemyDef = {
   kind: EnemyKind;
   name: string;
@@ -58,6 +87,11 @@ export type EnemyDef = {
   fuseTime: number;
   blastRadius: number;
   blastDamage: number;
+
+  /** Elite modifier hooks (optional on baseline definitions). */
+  armor?: number;
+  resistance?: number;
+  specialAbilities?: string[];
 };
 
 const NO_RANGED = {
@@ -95,10 +129,10 @@ export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
     kind: "grunt",
     name: "Basic Grunt",
     behavior: "chase",
-    hp: 26,
-    speed: 48,
+    hp: 30,
+    speed: 65,
     radius: 8,
-    contactDamage: 8,
+    contactDamage: 5,
   },
   fast_grunt: {
     ...NO_RANGED,
@@ -107,10 +141,10 @@ export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
     kind: "fast_grunt",
     name: "Fast Grunt",
     behavior: "evasive",
-    hp: 16,
-    speed: 86,
+    hp: 20,
+    speed: 105,
     radius: 7,
-    contactDamage: 6,
+    contactDamage: 4,
   },
   spitter: {
     ...NO_CHARGE,
@@ -118,14 +152,14 @@ export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
     kind: "spitter",
     name: "Ranged Grunt",
     behavior: "ranged",
-    hp: 20,
-    speed: 34,
+    hp: 25,
+    speed: 40,
     radius: 8,
     contactDamage: 6,
     fireInterval: 1.8,
     bulletSpeed: 112,
     bulletRadius: 3.8,
-    bulletDamage: 8,
+    bulletDamage: 6,
     bulletTtl: 3.2,
     preferredMin: 70,
     preferredMax: 120,
@@ -137,8 +171,8 @@ export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
     kind: "heavy_grunt",
     name: "Heavy Grunt",
     behavior: "charger",
-    hp: 70,
-    speed: 28,
+    hp: 80,
+    speed: 35,
     radius: 11,
     contactDamage: 12,
     chargeRange: 115,
@@ -207,11 +241,54 @@ export type EnemyState = {
   /** Crowd-control immune enemies ignore freeze. */
   ccImmune: boolean;
   aiPhase: EnemyAIPhase;
+  /** High-level AI state for debug tools and future behaviors. */
+  aiState: EnemyAIState;
   /** Countdown for the current telegraphed phase. */
   aiTimer: number;
   chargeDirX: number;
   chargeDirY: number;
 };
+
+/** Apply elite-ready modifiers to a base definition without mutating it. */
+export function applyEnemyModifiers(
+  base: EnemyDef,
+  modifiers: readonly EnemyModifier[],
+): EnemyDef {
+  if (modifiers.length === 0) return { ...base };
+  let hpMul = 1;
+  let damageMul = 1;
+  let speedMul = 1;
+  let attackSpeedMul = 1;
+  let armor = base.armor ?? 0;
+  let resistance = base.resistance ?? 1;
+  const abilities = new Set(base.specialAbilities ?? []);
+  for (const mod of modifiers) {
+    if (mod.hpMul !== undefined) hpMul *= mod.hpMul;
+    if (mod.damageMul !== undefined) damageMul *= mod.damageMul;
+    if (mod.speedMul !== undefined) speedMul *= mod.speedMul;
+    if (mod.attackSpeedMul !== undefined) attackSpeedMul *= mod.attackSpeedMul;
+    if (mod.armor !== undefined) armor += mod.armor;
+    if (mod.resistance !== undefined) resistance *= mod.resistance;
+    for (const ability of mod.specialAbilities ?? []) abilities.add(ability);
+  }
+  const fireInterval =
+    base.fireInterval > 0
+      ? base.fireInterval / Math.max(0.05, attackSpeedMul)
+      : base.fireInterval;
+  return {
+    ...base,
+    hp: Math.max(1, Math.round(base.hp * hpMul)),
+    speed: base.speed * speedMul,
+    contactDamage: base.contactDamage * damageMul,
+    chargeDamage: base.chargeDamage * damageMul,
+    blastDamage: base.blastDamage * damageMul,
+    bulletDamage: base.bulletDamage * damageMul,
+    fireInterval,
+    armor,
+    resistance: Math.max(0, resistance),
+    specialAbilities: [...abilities],
+  };
+}
 
 export function createEnemyState(
   id: number,
@@ -241,6 +318,7 @@ export function createEnemyState(
     statuses: [],
     ccImmune: false,
     aiPhase: "idle",
+    aiState: delay > 0 ? "idle" : "searching",
     aiTimer: 0,
     chargeDirX: 0,
     chargeDirY: 1,

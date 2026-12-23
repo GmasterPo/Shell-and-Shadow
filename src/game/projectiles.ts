@@ -23,6 +23,23 @@ function normalize(dirX: number, dirY: number): { x: number; y: number } {
   return { x: dirX / length, y: dirY / length };
 }
 
+/** Extensible projectile behavior tags for future weapon content. */
+export type ProjectileBehavior =
+  | "pierce"
+  | "ricochet"
+  | "explosive"
+  | "homing"
+  | "splitting"
+  | "elemental"
+  | "chain";
+
+/** Optional data bag for future projectile behaviors; no behavior runs yet. */
+export type ProjectileTraits = {
+  behaviors?: ProjectileBehavior[];
+  bounces?: number;
+  element?: string;
+};
+
 /** Create a player bolt from the weapon definition and aim direction. */
 export function createPlayerBolt(
   weapon: WeaponDef,
@@ -32,6 +49,8 @@ export function createPlayerBolt(
   dirY: number,
   rng: Rng,
   ttl: number = weapon.projectileTtl,
+  damageScale = 1,
+  speedScale = 1,
 ): Bullet {
   const n = normalize(dirX, dirY);
   const muzzle = origin.radius + 2;
@@ -41,13 +60,14 @@ export function createPlayerBolt(
     kind: "bolt",
     x: origin.x + n.x * muzzle,
     y: origin.y + n.y * muzzle,
-    vx: n.x * weapon.projectileSpeed,
-    vy: n.y * weapon.projectileSpeed,
+    vx: n.x * weapon.projectileSpeed * speedScale,
+    vy: n.y * weapon.projectileSpeed * speedScale,
     radius: weapon.projectileRadius,
-    damage: weapon.damage,
+    damage: weapon.damage * damageScale,
     ttl,
     age: 0,
     grazed: true,
+    penetration: weapon.penetration,
     seed: rng(),
   };
 }

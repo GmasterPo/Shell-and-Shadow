@@ -2,7 +2,19 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DEFAULT_CONFIG, type GameConfig } from "@/game/config";
+import { AudioManager } from "@/game/audio";
 import {
+  createCombatTelemetry,
+  recordCombatTelemetry,
+  syncTelemetryStats,
+} from "@/game/combatTelemetry";
+import {
+  buildDebugSnapshot,
+  isDebugEnabled,
+  type DebugSnapshot,
+} from "@/game/debugTools";
+import {
+  addDamageNumber,
   addGlow,
   addRing,
   addSparks,
@@ -90,6 +102,7 @@ const IDLE_CONTROLS: ControlsVisual = {
     deadZone: 0.15,
   },
   attack: { pressed: false, x: 0, y: 0, radius: 50 },
+  dodge: { pressed: false, x: 0, y: 0, radius: 40 },
 };
 
 /** Muted dust and smoke colors, kept low-contrast against the floor. */
@@ -383,6 +396,10 @@ export default function GameCanvas() {
   );
 
   const effectsRef = useRef<Effects>(createEffects());
+  const audioRef = useRef<AudioManager | null>(null);
+  if (!audioRef.current) audioRef.current = new AudioManager();
+  const combatTelemetryRef = useRef(createCombatTelemetry());
+  const [debugSnapshot, setDebugSnapshot] = useState<DebugSnapshot | null>(null);
   const trailRef = useRef<TrailPoint[]>([]);
   const shakeRef = useRef(0);
   const hitstopRef = useRef(0);
@@ -523,6 +540,8 @@ export default function GameCanvas() {
       runConfigRef.current = cfg;
       simRef.current = state;
       patternRef.current = pattern;
+      combatTelemetryRef.current = createCombatTelemetry();
+      syncTelemetryStats(combatTelemetryRef.current, state.stats);
       trailRef.current = [];
       hitstopRef.current = 0;
       prevShotsRef.current = 0;
@@ -777,6 +796,11 @@ export default function GameCanvas() {
     let last = performance.now();
     let hudClock = 0;
     let wasRolling = false;
+    let fpsSmooth = 60;
+    const debugAllowed = isDebugEnabled(
+      typeof window !== "undefined" ? window.location.search : "",
+      process.env.NODE_ENV === "production",
+    );
 
     const handleCombatEvents = (
       events: RoomCombatEvent[],
@@ -786,6 +810,11 @@ export default function GameCanvas() {
       const room = currentRoom(state);
 
       for (const event of events) {
+        recordCombatTelemetry(
+          combatTelemetryRef.current,
+          event,
+          state.elapsed,
+        );
         switch (event.type) {
           case "dodge":
             shakeRef.current = Math.max(shakeRef.current, 1);
@@ -853,6 +882,8 @@ export default function GameCanvas() {
           case "player-hit":
             hitstopRef.current = Math.max(hitstopRef.current, 0.06);
             shakeRef.current = Math.max(shakeRef.current, 6);
+            audioRef.current?.play("player-hit");
+            addDamageNumber(effects, event.x, event.y - 14, event.damage);
             addGlow(effects, {
               x: event.x,
               y: event.y,
@@ -890,6 +921,8 @@ export default function GameCanvas() {
 
           case "enemy-hit": {
             const critical = event.critical === true;
+            audioRef.current?.play("enemy-hit");
+            addDamageNumber(effects, event.x, event.y - 12, event.damage, critical);
             addGlow(effects, {
               x: event.x,
               y: event.y,
@@ -914,6 +947,7 @@ export default function GameCanvas() {
           case "enemy-killed":
             hitstopRef.current = Math.max(hitstopRef.current, 0.05);
             shakeRef.current = Math.max(shakeRef.current, 2.2);
+            audioRef.current?.play("enemy-death");
             addGlow(effects, {
               x: event.x,
               y: event.y,
@@ -950,6 +984,14 @@ export default function GameCanvas() {
 
           case "boss-hit":
             hitstopRef.current = Math.max(hitstopRef.current, 0.03);
+            audioRef.current?.play("enemy-hit");
+            addDamageNumber(
+              effects,
+              event.x,
+              event.y - 14,
+              event.damage,
+              event.critical === true,
+            );
             addGlow(effects, {
               x: event.x,
               y: event.y,
@@ -982,6 +1024,7 @@ export default function GameCanvas() {
           case "prop-destroyed":
             hitstopRef.current = Math.max(hitstopRef.current, 0.035);
             shakeRef.current = Math.max(shakeRef.current, 2.4);
+            audioRef.current?.play("prop-destroy");
             addGlow(effects, {
               x: event.x,
               y: event.y,
@@ -1083,6 +1126,7 @@ export default function GameCanvas() {
 
           case "room-cleared":
             shakeRef.current = Math.max(shakeRef.current, 1.6);
+            audioRef.current?.play("room-clear");
             addRing(effects, {
               x: state.player.x,
               y: state.player.y,
@@ -1406,6 +1450,7 @@ export default function GameCanvas() {
       raf = requestAnimationFrame(frame);
       const dt = Math.min(0.033, Math.max(0.001, (now - last) / 1000));
       last = now;
+      fpsSmooth += (1 / dt - fpsSmooth) * 0.05;
 
       const currentScreen = screenRef.current;
       const cfg = runRef.current ? runConfigRef.current : configRef.current;
@@ -1447,10 +1492,12 @@ export default function GameCanvas() {
 
             const state = result.state;
             const effects = effectsRef.current;
+            syncTelemetryStats(combatTelemetryRef.current, state.stats);
 
             // Muzzle flash and sparks each time the hero fires a bolt.
             if (state.stats.shotsFired > prevShotsRef.current) {
               prevShotsRef.current = state.stats.shotsFired;
+              audioRef.current?.play("weapon-fire", now);
               const p = state.player;
               const mx = p.x + p.facingX * 12;
               const my = p.y - 10 + p.facingY * 9;
@@ -1598,6 +1645,7 @@ export default function GameCanvas() {
         shake: shakeRef.current,
         screen: screenRef.current,
         endedAtMs: endedAtRef.current,
+        debugRects: debugAllowed ? debugSnapshot?.collisionRects : undefined,
       });
 
       hudClock += dt;
@@ -1613,6 +1661,19 @@ export default function GameCanvas() {
             runRef.current ? runConfigRef.current : configRef.current,
           ),
         );
+        if (debugAllowed) {
+          setDebugSnapshot(
+            buildDebugSnapshot({
+              state: simRef.current,
+              pattern: patternRef.current,
+              config: runRef.current
+                ? runConfigRef.current
+                : configRef.current,
+              fps: fpsSmooth,
+              telemetry: combatTelemetryRef.current,
+            }),
+          );
+        }
       }
     };
 
@@ -1714,6 +1775,7 @@ export default function GameCanvas() {
                           : `Floor ${hud.floor}${hud.floorTotal ? ` of ${hud.floorTotal}` : ""} · Chamber ${hud.roomIndex} of ${hud.roomsTotal}`}
                         {hud.locked ? ` · Doors locked` : " · Doors open"}
                       </span>
+                      <span>Bolt Caster · 10 dmg · 0.35 s</span>
                       <span>{formatTime(hud.elapsed)}</span>
                     </div>
                   </div>
@@ -1987,10 +2049,37 @@ export default function GameCanvas() {
             )}
           </div>
 
+          {debugSnapshot && (
+            <pre
+              aria-label="Debug overlay"
+              style={{
+                position: "absolute",
+                left: 8,
+                top: 8,
+                zIndex: 20,
+                margin: 0,
+                padding: "6px 8px",
+                background: "rgba(4,10,12,0.84)",
+                color: "#cfe8e0",
+                font: "10px/1.4 monospace",
+                pointerEvents: "none",
+                whiteSpace: "pre-wrap",
+                maxWidth: 340,
+              }}
+            >
+              {`FPS ${debugSnapshot.fps} | enemies ${debugSnapshot.activeEnemies} | projectiles ${debugSnapshot.activeProjectiles}\n` +
+                `room ${debugSnapshot.room.id}/${debugSnapshot.room.template} locked=${debugSnapshot.room.locked} remaining=${debugSnapshot.room.enemiesRemaining}\n` +
+                `player ${debugSnapshot.player.x},${debugSnapshot.player.y} hp ${debugSnapshot.player.hp}/${debugSnapshot.player.maxHp}\n` +
+                `target ${debugSnapshot.targeting.kind ?? "none"} range ${debugSnapshot.targeting.range} | colliders ${debugSnapshot.collisionRects.length}\n` +
+                `AI ${debugSnapshot.aiStates.map((a) => `${a.id}:${a.state}`).join(" ") || "none"}\n` +
+                `dmg ${Math.round(debugSnapshot.combatStats.damageDealt)} taken ${Math.round(debugSnapshot.combatStats.damageTaken)} shots ${debugSnapshot.combatStats.shotsFired} hits ${debugSnapshot.combatStats.shotsHit} acc ${Math.round(debugSnapshot.telemetry.accuracy * 100)}%`}
+            </pre>
+          )}
+
           <div className="stage-caption" aria-hidden="true">
             <span>Left stick to move</span>
             <span>Hold ATTACK to fire</span>
-            <span>Flick or swipe to roll</span>
+            <span>DODGE button or flick to roll</span>
           </div>
         </section>
 

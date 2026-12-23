@@ -42,10 +42,20 @@ export type GlowEffect = {
   alpha: number;
 };
 
+export type DamageNumber = {
+  x: number;
+  y: number;
+  value: number;
+  critical: boolean;
+  life: number;
+  maxLife: number;
+};
+
 export type Effects = {
   sparks: Spark[];
   rings: RingEffect[];
   glows: GlowEffect[];
+  numbers: DamageNumber[];
 };
 
 export type TrailPoint = {
@@ -60,7 +70,29 @@ const TAU = Math.PI * 2;
 const PARTICLE_COLORS = [0xffe4b2, 0xe8b86c, 0xffb07a, 0xfff7e6];
 
 export function createEffects(): Effects {
-  return { sparks: [], rings: [], glows: [] };
+  return { sparks: [], rings: [], glows: [], numbers: [] };
+}
+
+/** Add a floating damage number (render-only, grounded at x/y). */
+export function addDamageNumber(
+  effects: Effects,
+  x: number,
+  y: number,
+  value: number,
+  critical = false,
+): void {
+  if (!(value > 0)) return;
+  effects.numbers.push({
+    x,
+    y,
+    value: Math.max(1, Math.round(value)),
+    critical,
+    life: 0.55,
+    maxLife: 0.55,
+  });
+  if (effects.numbers.length > 32) {
+    effects.numbers.splice(0, effects.numbers.length - 32);
+  }
 }
 
 export function addGlow(
@@ -157,4 +189,10 @@ export function updateEffects(effects: Effects, dt: number): void {
     glow.life -= dt;
   }
   effects.glows = effects.glows.filter((glow) => glow.life > 0);
+
+  for (const number of effects.numbers) {
+    number.life -= dt;
+    number.y -= 22 * dt;
+  }
+  effects.numbers = effects.numbers.filter((number) => number.life > 0);
 }

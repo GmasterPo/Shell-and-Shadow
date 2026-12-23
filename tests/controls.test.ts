@@ -20,6 +20,13 @@ section("joystick math and layout");
   const layout = computeTouchLayout(960, 540);
   check("joystick anchored lower-left", layout.joystickX < 480 && layout.joystickY > 270);
   check("attack anchored lower-right", layout.attackX > 480 && layout.attackY > 270);
+  check(
+    "dodge button left of attack and clear of it",
+    layout.dodgeX < layout.attackX &&
+      layout.dodgeX + layout.dodgeRadius < layout.attackX &&
+      layout.dodgeY === layout.attackY &&
+      layout.dodgeRadius >= 24,
+  );
   const small = computeTouchLayout(360, 202);
   check("small layout stays usable", small.baseRadius >= 28 && small.attackRadius >= 28);
 }
@@ -109,6 +116,32 @@ section("touch ownership and hold-to-fire input");
   snap = handler.getSnapshot();
   check("attack does not move player", snap.attack && snap.moveX === 0 && snap.moveY === 0);
   up(3);
+
+  // Dedicated dodge button: multitouch roll while moving and holding attack.
+  down(1, layout.joystickX, layout.joystickY);
+  move(1, layout.joystickX + layout.baseRadius, layout.joystickY);
+  down(2, layout.attackX, layout.attackY);
+  check("dodge not pressed before touch", !handler.getControlsVisual().dodge.pressed);
+  down(6, layout.dodgeX, layout.dodgeY);
+  const roll = handler.consumeRoll();
+  snap = handler.getSnapshot();
+  check(
+    "dodge button rolls in movement direction",
+    !!roll && roll.x > 0.99 && approx(roll.y, 0),
+  );
+  check(
+    "dodge keeps move and attack held",
+    snap.attack && snap.moveX > 0.99 && handler.getControlsVisual().dodge.pressed,
+  );
+  check("dodge roll requested once per press", handler.consumeRoll() === null);
+  up(6);
+  snap = handler.getSnapshot();
+  check(
+    "dodge release keeps move and attack",
+    snap.attack && snap.moveX > 0.99 && !handler.getControlsVisual().dodge.pressed,
+  );
+  up(1);
+  up(2);
 
   // Focus loss clears held inputs.
   down(4, layout.attackX, layout.attackY);

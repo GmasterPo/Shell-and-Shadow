@@ -6,6 +6,8 @@ import type {
   Texture,
   WebGLRenderer,
 } from "pixi.js";
+import { AnimationManager } from "./AnimationManager";
+import { Camera } from "./Camera";
 import type { GameConfig } from "./config";
 import type { Effects, TrailPoint } from "./effects";
 import type { ControlsVisual } from "./inputHandler";
@@ -60,6 +62,8 @@ export type PixiFrameInput = {
   shake: number;
   screen: ScreenName;
   endedAtMs: number;
+  /** Developer-only collision rectangles drawn when ?debug=1 in dev builds. */
+  debugRects?: ReadonlyArray<{ x: number; y: number; width: number; height: number }>;
 };
 
 /** Fixed virtual resolution. All scene coordinates live in this space. */
@@ -264,6 +268,10 @@ export class PixiRenderer {
   private readonly joystickLayer: Graphics;
   private readonly attackLayer: Graphics;
   private readonly attackLabel: Text;
+  private readonly dodgeLayer: Graphics;
+  private readonly dodgeLabel: Text;
+  private readonly damageLayer: Container;
+  private readonly damageTexts: Text[] = [];
   private attackPressAnim = 0;
   private readonly textures: TextureSet;
   private readonly textureList: Texture[] = [];
@@ -365,6 +373,7 @@ export class PixiRenderer {
     this.controlsLayer = new P.Container();
     this.joystickLayer = new P.Graphics();
     this.attackLayer = new P.Graphics();
+    this.dodgeLayer = new P.Graphics();
     this.attackLabel = new P.Text({
       text: "ATTACK",
       style: {
@@ -376,10 +385,25 @@ export class PixiRenderer {
       },
     });
     this.attackLabel.anchor.set(0.5, 0.5);
+    this.dodgeLabel = new P.Text({
+      text: "DODGE",
+      style: {
+        fontFamily: "monospace",
+        fontSize: 8,
+        fontWeight: "700",
+        letterSpacing: 0.8,
+        fill: "#cfe8e0",
+      },
+    });
+    this.dodgeLabel.anchor.set(0.5, 0.5);
+    this.damageLayer = new P.Container();
+    this.roomRoot.addChild(this.damageLayer);
     this.controlsLayer.addChild(
       this.joystickLayer,
       this.attackLayer,
       this.attackLabel,
+      this.dodgeLayer,
+      this.dodgeLabel,
     );
     this.stage.addChild(this.controlsLayer);
 
@@ -559,25 +583,11 @@ export class PixiRenderer {
       }
     }
 
-    // Subtle screen shake, snapped to whole virtual pixels.
-    const shakeAmp = Math.min(6, input.shake) * 0.45;
-    const shakeX =
-      shakeAmp > 0.05
-        ? Math.round(
-            (Math.sin(nowMs * 0.085) + Math.sin(nowMs * 0.19 + 1.3) * 0.4) *
-              shakeAmp,
-          )
-        : 0;
-    const shakeY =
-      shakeAmp > 0.05
-        ? Math.round(
-            (Math.cos(nowMs * 0.11) + Math.sin(nowMs * 0.23 + 0.7) * 0.4) *
-              shakeAmp,
-          )
-        : 0;
+    // Subtle screen shake, snapped to whole virtual pixels via Camera.
+    const shake = Camera.shakeOffset(input.shake, nowMs);
     this.root.position.set(
-      shakeX * this.pixelScale,
-      shakeY * this.pixelScale,
+      shake.x * this.pixelScale,
+      shake.y * this.pixelScale,
     );
 
     this.frameGlows.length = 0;
@@ -585,6 +595,7 @@ export class PixiRenderer {
     this.syncRoom(room);
     this.drawDoors(room);
     this.updateProps(room);
+    this.drawDamageNumbers(input.effects);
 
     const playerAlpha = this.syncPlayer(input, dt, time);
     this.syncEnemies(state, time);
@@ -593,6 +604,13 @@ export class PixiRenderer {
 
     this.drawEffects(input.trail, input.effects);
     this.drawTelegraphs(state, pattern, bossVisible);
+    if (input.debugRects) {
+      for (const rect of input.debugRects) {
+        this.telegraphLayer
+          .rect(rect.x, rect.y, rect.width, rect.height)
+          .stroke({ width: 1, color: 0x7dffb2, alpha: 0.85 });
+      }
+    }
     this.syncBullets(state, time);
 
     // Glows from combat events (muzzle flashes, explosions, pickups).
@@ -892,8 +910,12 @@ export class PixiRenderer {
           ? tex.gruntFlash
           : tex.grunt;
       const speed = Math.hypot(enemy.vx, enemy.vy);
-      const frame =
-        Math.floor(time * (speed > 8 ? 10 : 5) + enemy.id * 0.7) % 4;
+      const frame = AnimationManager.frameFor(
+        time,
+        speed > 8 ? 10 : 5,
+        4,
+        enemy.id * 0.7,
+      );
       entry.body.texture = frames[frame];
 
       // Status and kind tints keep enemies readable in pixel art.
@@ -1111,6 +1133,41 @@ export class PixiRenderer {
 
   /* ------------------------------ FX ------------------------------- */
 
+  private drawDamageNumbers(effects: Effects): void {
+    const numbers = effects.numbers;
+    let used = 0;
+    for (const number of numbers) {
+      let text = this.damageTexts[used];
+      if (!text) {
+        text = new this.P.Text({
+          text: "",
+          style: {
+            fontFamily: "monospace",
+            fontSize: 9,
+            fontWeight: "700",
+            fill: "#fff4dc",
+            stroke: { color: "#14100c", width: 2 },
+          },
+        });
+        text.anchor.set(0.5, 0.5);
+        this.damageLayer.addChild(text);
+        this.damageTexts.push(text);
+      }
+      const t = clamp01(number.life / Math.max(0.001, number.maxLife));
+      text.text = number.critical ? `${number.value}!` : `${number.value}`;
+      text.tint = number.critical ? 0xffe6a8 : 0xfff4dc;
+      text.style.fontSize = number.critical ? 11 : 9;
+      text.alpha = Math.min(1, t * 1.8);
+      text.position.set(Math.round(number.x), Math.round(number.y));
+      text.visible = true;
+      used += 1;
+      if (used >= 24) break;
+    }
+    for (let i = used; i < this.damageTexts.length; i += 1) {
+      this.damageTexts[i].visible = false;
+    }
+  }
+
   private drawEffects(trail: TrailPoint[], effects: Effects): void {
     const g = this.fxLayer;
     g.clear();
@@ -1265,9 +1322,12 @@ export class PixiRenderer {
   ): void {
     const joy = this.joystickLayer;
     const atk = this.attackLayer;
+    const dodge = this.dodgeLayer;
     joy.clear();
     atk.clear();
+    dodge.clear();
     this.attackLabel.visible = false;
+    this.dodgeLabel.visible = false;
     if (!playing) {
       this.attackPressAnim = 0;
       return;
@@ -1277,6 +1337,7 @@ export class PixiRenderer {
     const px = toBacking;
     const j = controls.joystick;
     const a = controls.attack;
+    const d = controls.dodge;
 
     // Pressed feedback: scale-down eases in and out, frame-rate independent.
     const target = a.pressed ? 1 : 0;
@@ -1376,5 +1437,38 @@ export class PixiRenderer {
     this.attackLabel.scale.set(px * scale);
     this.attackLabel.alpha = a.pressed ? 1 : 0.8;
     this.attackLabel.visible = true;
+
+    // Dedicated dodge button: smaller teal ring left of ATTACK.
+    const dx = d.x * px;
+    const dy = d.y * px;
+    const dr = d.radius * px * (1 - 0.12 * (d.pressed ? 1 : 0));
+    dodge.circle(dx, dy, dr).fill({
+      color: d.pressed ? 0x163030 : 0x0a1718,
+      alpha: d.pressed ? 0.6 : 0.34,
+    });
+    dodge.circle(dx, dy, dr).stroke({
+      width: 2 * px,
+      color: d.pressed ? 0xd8fff2 : 0x8fd4c4,
+      alpha: d.pressed ? 0.95 : 0.7,
+    });
+    dodge.circle(dx, dy, dr * 0.82).stroke({
+      width: 1 * px,
+      color: 0xf6e8cc,
+      alpha: d.pressed ? 0.45 : 0.2,
+    });
+    // Small forward chevrons mark the roll direction icon.
+    const chevColor = d.pressed ? 0xd8fff2 : 0xcfe8e0;
+    for (let i = 0; i < 2; i += 1) {
+      const ox = dx + (i - 0.5) * dr * 0.26;
+      const oy = dy - dr * 0.16;
+      dodge.rect(ox - dr * 0.05, oy, dr * 0.1, dr * 0.3).fill({
+        color: chevColor,
+        alpha: d.pressed ? 0.95 : 0.7,
+      });
+    }
+    this.dodgeLabel.position.set(dx, dy + dr * 0.48);
+    this.dodgeLabel.scale.set(px);
+    this.dodgeLabel.alpha = d.pressed ? 1 : 0.78;
+    this.dodgeLabel.visible = true;
   }
 }

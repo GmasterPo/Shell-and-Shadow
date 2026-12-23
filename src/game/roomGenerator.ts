@@ -245,9 +245,9 @@ const PROP_DEFS: Record<PropKind, PropDef> = {
     depth: 14,
     visualHeight: 18,
     solid: true,
-    destructible: false,
+    destructible: true,
     flipable: false,
-    hp: 0,
+    hp: 10,
   },
   barrel: {
     widthTiles: 1,
@@ -513,6 +513,52 @@ export function doorArrivalPoint(side: DoorSide, playerRadius: number): Vec2 {
 /* Room data                                                           */
 /* ------------------------------------------------------------------ */
 
+/** Secret-room compatibility metadata. Gameplay stays deferred. */
+export type SecretRoomMetadata = {
+  compatible: boolean;
+  hiddenDoors: DoorSide[];
+  destructibleWalls: Array<{ tx: number; ty: number }>;
+  secretConnections: string[];
+  discovered: boolean;
+  discoveryFlags: string[];
+};
+
+export type RoomEncounterDef = {
+  id: string;
+  kind: "start" | "wave" | "boss";
+  enemySlots: number;
+};
+
+export type RoomMetadata = {
+  roomId: string;
+  roomType: RoomRole;
+  difficultyRating: number;
+  width: number;
+  height: number;
+  tileSize: number;
+  doorLocations: Array<{
+    side: DoorSide;
+    targetRoomId: string | null;
+    center: Vec2;
+    trigger: Rect;
+  }>;
+  enemySpawnLocations: Vec2[];
+  propLocations: Array<{
+    id: string;
+    kind: PropKind;
+    x: number;
+    y: number;
+    destructible: boolean;
+  }>;
+  encounter: RoomEncounterDef;
+  secretRoom: SecretRoomMetadata;
+  hazards: { compatible: string[] };
+  loot: { tableId: string; chestOnClear: boolean };
+  connectivity: {
+    links: Array<{ side: DoorSide; targetRoomId: string | null }>;
+  };
+};
+
 export type Room = {
   id: string;
   /** Normalized seed for this room. Pass it back to reproduce the room. */
@@ -536,6 +582,8 @@ export type Room = {
   bridges: TileRect[];
   /** Uncleared rooms lock their doors and spawn a wave on first entry. */
   cleared: boolean;
+  /** Structured room metadata for progression, secrets, hazards and loot. */
+  metadata: RoomMetadata;
 };
 
 export type Dungeon = {
@@ -689,6 +737,33 @@ export function cloneRoom(room: Room): Room {
     playerStart: { ...room.playerStart },
     bossSpawn: room.bossSpawn ? { ...room.bossSpawn } : null,
     bridges: room.bridges.map((rect) => ({ ...rect })),
+    metadata: {
+      ...room.metadata,
+      doorLocations: room.metadata.doorLocations.map((door) => ({
+        ...door,
+        center: { ...door.center },
+        trigger: { ...door.trigger },
+      })),
+      enemySpawnLocations: room.metadata.enemySpawnLocations.map((p) => ({
+        ...p,
+      })),
+      propLocations: room.metadata.propLocations.map((p) => ({ ...p })),
+      encounter: { ...room.metadata.encounter },
+      secretRoom: {
+        ...room.metadata.secretRoom,
+        hiddenDoors: room.metadata.secretRoom.hiddenDoors.slice(),
+        destructibleWalls: room.metadata.secretRoom.destructibleWalls.map(
+          (wall) => ({ ...wall }),
+        ),
+        secretConnections: room.metadata.secretRoom.secretConnections.slice(),
+        discoveryFlags: room.metadata.secretRoom.discoveryFlags.slice(),
+      },
+      hazards: { compatible: room.metadata.hazards.compatible.slice() },
+      loot: { ...room.metadata.loot },
+      connectivity: {
+        links: room.metadata.connectivity.links.map((link) => ({ ...link })),
+      },
+    },
   };
 }
 
@@ -1003,6 +1078,64 @@ export function generateRoom(options: GenerateRoomOptions = {}): Room {
     bossSpawn = best ? best.point : { ...playerStart };
   }
 
+  const encounterKind = role === "boss" ? "boss" : role === "start" ? "start" : "wave";
+  const difficultyRating =
+    (role === "boss" ? 3 : role === "start" ? 1 : 2) +
+    (templateId === "pit-bridges" ? 1 : 0);
+  const metadata: RoomMetadata = {
+    roomId: id,
+    roomType: role,
+    difficultyRating,
+    width: ROOM_WIDTH,
+    height: ROOM_HEIGHT,
+    tileSize: TILE_SIZE,
+    doorLocations: doors.map((door) => ({
+      side: door.side,
+      targetRoomId: door.targetRoomId,
+      center: { ...door.center },
+      trigger: { ...door.trigger },
+    })),
+    enemySpawnLocations: spawnPoints.map((point) => ({ ...point })),
+    propLocations: props.map((prop) => ({
+      id: prop.id,
+      kind: prop.kind,
+      x: prop.x,
+      y: prop.y,
+      destructible: prop.destructible,
+    })),
+    encounter: {
+      id: `${id}:${encounterKind}:${templateId}`,
+      kind: encounterKind,
+      enemySlots: spawnPoints.length,
+    },
+    secretRoom: {
+      compatible: true,
+      hiddenDoors: [],
+      destructibleWalls: [],
+      secretConnections: [],
+      discovered: false,
+      discoveryFlags: [],
+    },
+    hazards: {
+      compatible: ["pit", "explosive-barrel", "elemental", "trap", "destructible-wall"],
+    },
+    loot: {
+      tableId:
+        role === "boss"
+          ? "boss.warden"
+          : role === "start"
+            ? "room.start"
+            : "room.clear",
+      chestOnClear: role !== "start",
+    },
+    connectivity: {
+      links: doors.map((door) => ({
+        side: door.side,
+        targetRoomId: door.targetRoomId,
+      })),
+    },
+  };
+
   return {
     id,
     seed,
@@ -1019,6 +1152,7 @@ export function generateRoom(options: GenerateRoomOptions = {}): Room {
     playerStart,
     bridges: template.bridgeRects.map((rect) => ({ ...rect })),
     cleared: role === "start",
+    metadata,
   };
 }
 
@@ -1115,4 +1249,126 @@ export function generateDungeon(
     startRoomId: DUNGEON_START_ID,
     exitRoomId: DUNGEON_EXIT_ID,
   };
+}
+
+export type RoomValidationResult = {
+  valid: boolean;
+  errors: string[];
+};
+
+/**
+ * Validate a generated room: clear doorways, valid spawn points and player
+ * start, no solid props inside door triggers, and every spawn point and door
+ * trigger reachable on foot from the player start.
+ */
+export function validateRoom(room: Room): RoomValidationResult {
+  const errors: string[] = [];
+  const cols = room.cols;
+  const rows = room.rows;
+  const active = room.props.filter(
+    (prop) => prop.solid && prop.state !== "destroyed",
+  );
+  const solids = [
+    ...buildMovementSolids(room),
+    ...active.map((prop) => prop.collision),
+  ];
+  const inside = (tx: number, ty: number): boolean =>
+    tx >= 0 && ty >= 0 && tx < cols && ty < rows;
+  const tilePassable = (tx: number, ty: number): boolean => {
+    if (!inside(tx, ty)) return false;
+    if (!isWalkableTile(tileAt(room, tx, ty))) return false;
+    const cx = (tx + 0.5) * room.tileSize;
+    const cy = (ty + 0.5) * room.tileSize;
+    for (const rect of solids) {
+      if (pointInRect(rect, cx, cy)) return false;
+    }
+    return true;
+  };
+
+  const startTx = Math.floor(room.playerStart.x / room.tileSize);
+  const startTy = Math.floor(room.playerStart.y / room.tileSize);
+  const seen = new Set<number>();
+  if (tilePassable(startTx, startTy)) {
+    const queue: number[] = [startTy * cols + startTx];
+    seen.add(queue[0]);
+    for (let head = 0; head < queue.length; head += 1) {
+      const index = queue[head];
+      const tx = index % cols;
+      const ty = Math.floor(index / cols);
+      const neighbors = [
+        [tx + 1, ty],
+        [tx - 1, ty],
+        [tx, ty + 1],
+        [tx, ty - 1],
+      ];
+      for (const [nx, ny] of neighbors) {
+        if (!tilePassable(nx, ny)) continue;
+        const ni = ny * cols + nx;
+        if (seen.has(ni)) continue;
+        seen.add(ni);
+        queue.push(ni);
+      }
+    }
+  }
+  const isReachable = (x: number, y: number): boolean => {
+    const tx = Math.floor(x / room.tileSize);
+    const ty = Math.floor(y / room.tileSize);
+    if (!inside(tx, ty)) return false;
+    return seen.has(ty * cols + tx);
+  };
+
+  if (!isReachable(room.playerStart.x, room.playerStart.y)) {
+    errors.push("player start is blocked or unreachable");
+  }
+  if (
+    active.some((prop) =>
+      circleIntersectsRect(
+        room.playerStart.x,
+        room.playerStart.y,
+        room.tileSize * 0.3,
+        prop.collision,
+      ),
+    )
+  ) {
+    errors.push("player start overlaps a prop");
+  }
+
+  for (let i = 0; i < room.spawnPoints.length; i += 1) {
+    const point = room.spawnPoints[i];
+    const tx = Math.floor(point.x / room.tileSize);
+    const ty = Math.floor(point.y / room.tileSize);
+    if (!inside(tx, ty) || !isWalkableTile(tileAt(room, tx, ty))) {
+      errors.push(`spawn ${i} is not on walkable floor`);
+    }
+    if (!isReachable(point.x, point.y)) {
+      errors.push(`spawn ${i} is unreachable`);
+    }
+    if (
+      active.some((prop) =>
+        circleIntersectsRect(point.x, point.y, 4, prop.collision),
+      )
+    ) {
+      errors.push(`spawn ${i} overlaps a prop`);
+    }
+  }
+
+  for (const door of room.doors) {
+    let hasReachableTile = false;
+    for (let ty = 0; ty < rows && !hasReachableTile; ty += 1) {
+      for (let tx = 0; tx < cols; tx += 1) {
+        const cx = (tx + 0.5) * room.tileSize;
+        const cy = (ty + 0.5) * room.tileSize;
+        if (pointInRect(door.trigger, cx, cy) && seen.has(ty * cols + tx)) {
+          hasReachableTile = true;
+          break;
+        }
+      }
+    }
+    if (!hasReachableTile) errors.push(`door ${door.id} is unreachable`);
+    if (active.some((prop) => circleIntersectsRect(prop.x, prop.y, 12, door.trigger))) {
+      errors.push(`door ${door.id} is blocked by a prop`);
+    }
+  }
+
+  return { valid: errors.length === 0, errors };
 }

@@ -9,6 +9,8 @@ export type GameConfig = {
     speed: number;
     rollSpeed: number;
     rollDuration: number;
+    /** Total dodge-roll travel distance in world units. */
+    rollDistance: number;
     /** Fake height of the roll arc, in world units. Visual only. */
     rollZHeight: number;
     iFrameDuration: number;
@@ -79,22 +81,23 @@ export const DEFAULT_CONFIG: GameConfig = {
     startX: 176,
     startY: 120,
     maxHp: 100,
-    radius: 9,
+    radius: 7,
     speed: 140,
     rollSpeed: 260,
     rollDuration: 0.32,
+    rollDistance: 56,
     rollZHeight: 14,
     iFrameDuration: 0.3,
     rollCooldown: 0.62,
-    hitInvulnerability: 0.65,
+    hitInvulnerability: 0.75,
     fireInterval: 0.35,
     boltRange: 350,
     boltDamage: 10,
-    critChance: 0.1,
+    critChance: 0,
     critMultiplier: 1.6,
     knockback: 28,
     boltSpeed: 320,
-    boltRadius: 3.6,
+    boltRadius: 4,
   },
   boss: {
     x: 176,

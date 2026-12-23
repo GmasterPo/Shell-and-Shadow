@@ -20,9 +20,17 @@ export type AttackButtonVisual = {
   radius: number;
 };
 
+export type DodgeButtonVisual = {
+  pressed: boolean;
+  x: number;
+  y: number;
+  radius: number;
+};
+
 export type ControlsVisual = {
   joystick: JoystickVisual;
   attack: AttackButtonVisual;
+  dodge: DodgeButtonVisual;
 };
 
 export type InputSnapshot = {
@@ -41,6 +49,10 @@ export type TouchLayout = {
   attackY: number;
   attackRadius: number;
   attackHitRadius: number;
+  dodgeX: number;
+  dodgeY: number;
+  dodgeRadius: number;
+  dodgeHitRadius: number;
 };
 
 /** Fraction of the joystick radius ignored to avoid accidental movement. */
@@ -61,7 +73,7 @@ const MOVE_KEYS: Record<string, Vec2> = {
   ArrowRight: { x: 1, y: 0 },
 };
 
-const ROLL_KEYS = new Set(["Space", "ShiftLeft", "ShiftRight"]);
+const ROLL_KEYS = new Set(["Space", "ShiftLeft", "ShiftRight", "KeyK"]);
 /** Keyboard fallback for the attack button (desktop testing). */
 const ATTACK_KEYS = new Set(["KeyJ"]);
 
@@ -87,18 +99,26 @@ export function computeTouchLayout(width: number, height: number): TouchLayout {
   const baseRadius = clamp(minSide * 0.12, 30, 62);
   const knobRadius = clamp(baseRadius * 0.42, 13, 26);
   const attackRadius = clamp(minSide * 0.11, 28, 56);
+  const dodgeRadius = clamp(attackRadius * 0.8, 24, 46);
+  const gap = clamp(minSide * 0.03, 8, 18);
   const edge = clamp(minSide * 0.065, 12, 32);
   const lift = clamp(h * 0.06, 10, 34);
+  const attackX = w - edge - attackRadius;
+  const attackY = h - edge - lift - attackRadius;
 
   return {
     joystickX: edge + baseRadius,
     joystickY: h - edge - lift - baseRadius,
     baseRadius,
     knobRadius,
-    attackX: w - edge - attackRadius,
-    attackY: h - edge - lift - attackRadius,
+    attackX,
+    attackY,
     attackRadius,
     attackHitRadius: attackRadius * 1.35,
+    dodgeX: attackX - attackRadius - gap - dodgeRadius,
+    dodgeY: attackY,
+    dodgeRadius,
+    dodgeHitRadius: dodgeRadius * 1.35,
   };
 }
 
@@ -152,6 +172,8 @@ export class InputHandler {
   private attackPointerId: number | null = null;
   /** True while the attack button pointer or keyboard fallback is held. */
   private attackHeld = false;
+  /** Pointer currently holding the dedicated dodge button. */
+  private dodgePointerId: number | null = null;
 
   private swipePointerId: number | null = null;
   private swipeStart: Vec2 = { x: 0, y: 0 };
@@ -216,6 +238,7 @@ export class InputHandler {
     this.keys.clear();
     this.joyPointerId = null;
     this.attackPointerId = null;
+    this.dodgePointerId = null;
     this.swipePointerId = null;
     this.rollRequest = null;
     this.attackHeld = false;
@@ -297,6 +320,12 @@ export class InputHandler {
         y: layout.attackY,
         radius: layout.attackRadius,
       },
+      dodge: {
+        pressed: this.dodgePointerId !== null,
+        x: layout.dodgeX,
+        y: layout.dodgeY,
+        radius: layout.dodgeRadius,
+      },
     };
   }
 
@@ -351,6 +380,9 @@ export class InputHandler {
     }
     if (pointerId === this.attackPointerId) {
       this.attackPointerId = null;
+    }
+    if (pointerId === this.dodgePointerId) {
+      this.dodgePointerId = null;
     }
     if (pointerId === this.swipePointerId) {
       this.swipePointerId = null;
@@ -446,6 +478,24 @@ export class InputHandler {
       return;
     }
 
+    // 1b. Dedicated dodge button: sits left of ATTACK, owns its pointer too.
+    const dodgeDx = x - layout.dodgeX;
+    const dodgeDy = y - layout.dodgeY;
+    if (
+      this.dodgePointerId === null &&
+      dodgeDx * dodgeDx + dodgeDy * dodgeDy <=
+        layout.dodgeHitRadius * layout.dodgeHitRadius
+    ) {
+      event.preventDefault();
+      this.dodgePointerId = event.pointerId;
+      const snap = this.getSnapshot();
+      const dir =
+        normalize(snap.moveX, snap.moveY) ?? this.lastMoveDir ?? { x: 0, y: -1 };
+      this.issueRoll(dir.x, dir.y);
+      this.capture(element, event.pointerId);
+      return;
+    }
+
     // 2. Joystick: a generous grab circle around the anchored lower-left base.
     const joyDx = x - layout.joystickX;
     const joyDy = y - layout.joystickY;
@@ -506,6 +556,18 @@ export class InputHandler {
       const cancelRadius = layout.attackRadius * ATTACK_CANCEL_SCALE;
       if (dx * dx + dy * dy > cancelRadius * cancelRadius) {
         // Slid off the button: release only the attack finger.
+        this.releasePointer(event.pointerId);
+      }
+      return;
+    }
+
+    if (event.pointerId === this.dodgePointerId) {
+      event.preventDefault();
+      const layout = this.layout;
+      const dx = x - layout.dodgeX;
+      const dy = y - layout.dodgeY;
+      const cancelRadius = layout.dodgeRadius * ATTACK_CANCEL_SCALE;
+      if (dx * dx + dy * dy > cancelRadius * cancelRadius) {
         this.releasePointer(event.pointerId);
       }
       return;

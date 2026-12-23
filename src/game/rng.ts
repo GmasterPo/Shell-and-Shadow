@@ -49,6 +49,9 @@ export function createSeededRng(seed: SeedInput): Rng {
   };
 }
 
+/** Spec-named alias for createSeededRng. Same Mulberry32 sequence. */
+export const createSeededRNG = createSeededRng;
+
 /** Shared Math.random() source for Story, Endless and legacy callers. */
 export const mathRandomRng: Rng = () => Math.random();
 

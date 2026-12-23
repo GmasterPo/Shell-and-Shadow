@@ -27,7 +27,10 @@ section("amendment: weapons and projectiles");
       weapon.projectileSpeed === 320 &&
       approx(weapon.projectileRadius, DEFAULT_CONFIG.player.boltRadius) &&
       weapon.range === 350 &&
-      approx(weapon.projectileTtl, 2.0),
+      approx(weapon.projectileTtl, 1.5) &&
+      weapon.penetration === 0 &&
+      approx(weapon.critChance, 0) &&
+      weapon.projectileSize === 8,
   );
   check(
     "weapon carries crit and knockback config",
@@ -74,7 +77,8 @@ section("amendment: weapons and projectiles");
       approx(bolt.vx, (3 / 5) * 320) &&
       approx(bolt.vy, (4 / 5) * 320) &&
       bolt.damage === 10 &&
-      approx(bolt.ttl, 2.0) &&
+      approx(bolt.ttl, 1.5) &&
+      bolt.penetration === 0 &&
       bolt.age === 0 &&
       approx(bolt.seed, 0.42) &&
       draws === 1,

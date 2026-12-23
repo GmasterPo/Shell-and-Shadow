@@ -41,8 +41,8 @@ Movement and attack are independent and support two-finger multitouch.
 ```
 src/app/          Next.js app shell, layout, global styles
 src/components/   GameCanvas: input -> simulation -> renderer orchestration and HUD
-src/game/         Pure gameplay modules (no DOM / Pixi): rng, combat, physics, enemies, enemyAI,
-                  targeting (TargetingSystem), roomGenerator, roomSim, loot, items, progression, weekly,
+src/game/         Pure gameplay modules (no DOM / Pixi): rng, combat, physics, weapons, projectiles, enemies, enemyAI,
+                  targeting (TargetingSystem), roomWaves, roomGenerator, roomSim, loot, items, progression, weekly,
                   modes, effects, config, inputHandler, pixelArt (ProceduralAssets), PixiRenderer, turretPatterns
 src/services/     Supabase, telemetry, player save store, weekly challenge, leaderboard
 supabase/         SQL schema, RLS and RPC functions

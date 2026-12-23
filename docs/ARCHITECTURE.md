@@ -13,8 +13,11 @@ GameCanvas.tsx (single requestAnimationFrame loop, HUD, overlays, save/loot call
         ▼
 stepRoomCombat() ── roomSim.ts  (pure state machine, dt-based)
    ├─ targeting.ts        TargetingSystem: findClosestValidTarget(), aimDirection(), isTargetValid()
+   ├─ weapons.ts          WeaponDef, weaponFromConfig(), fireCooldown()
+   ├─ projectiles.ts      createPlayerBolt(), createEnemyOrb(), advanceBullet(), hit tests
    ├─ combat.ts           resolveDamage(), statuses, knockback
    ├─ physics.ts          pointInRect(), circleIntersectsRect(), circlesOverlap(), moveCircleWithSolids()
+   ├─ roomWaves.ts        planRoomWave(), instantiateWave() (injected RNG)
    ├─ enemyAI.ts          behavior engines: chase / evasive / ranged / charger / area
    ├─ enemies.ts          data-driven EnemyDef catalog + EnemyState factory + RNG wave plans
    ├─ roomGenerator.ts    pure rooms, doors, props, dungeon (uses physics helpers)
@@ -46,7 +49,10 @@ Progression and services sit beside the loop:
 | `config.ts` | `GameConfig` defaults and validated remote overrides (player speed, bolt stats, crit, knockback, boss and patterns) |
 | `physics.ts` | Pure collision: rect/circle tests, squared-distance circle overlap, axis-separated movement against solids with bounds clamping; no gameplay state imports |
 | `roomGenerator.ts` | 22×14 grid of 16px tiles (interpretation of "16×16 tile grid"), `TileType` (FLOOR, WALL_TOP, WALL_FRONT, PIT, DOOR), north wall two-row rule, 5 templates (Open Arena, Cover Hallway, Central Pit, Staggered Cover, Corner Cover), doors/triggers/locks, procedural collision-aware barrels/crates/pillars/tables, navigation-safe spawn points, 2×2 dungeon; re-exports `physics.ts` rect helpers |
-| `roomSim.ts` | Authoritative room state: player movement, roll i-frames/fake Z, cover/pits/barrels/tables, doors and lockdown, wave spawning, auto-aim attack, projectile movement/collision, enemy loop, Warden patterns, room clear and run end |
+| `roomSim.ts` | Authoritative room state: player movement, roll i-frames/fake Z, cover/pits/barrels/tables, doors and lockdown, wave application via `roomWaves.ts`, auto-aim attack via `weapons.ts`/`projectiles.ts`, projectile hit resolution and events, enemy loop, Warden patterns, room clear and run end |
+| `weapons.ts` | Data-driven `WeaponDef` and `weaponFromConfig()` adapter over `GameConfig.player` (damage, interval, speed, radius, range, TTL, crit, knockback), `fireCooldown()` floor. Phase 2 weapon catalog extension point |
+| `projectiles.ts` | Pure projectile factory, stepper and hit-test helpers (`createPlayerBolt`, `createEnemyOrb`, `advanceBullet`, room-bounds check, point-rect, circle and rect overlap tests); no state or event ownership |
+| `roomWaves.ts` | Pure wave planning from room spawn points and injected RNG (`planRoomWave`, `instantiateWave`), including boss placement and grunt escorts |
 | `combat.ts` | Damage resolution (`base × modifiers × crit`), burn/poison/shock/freeze statuses with CC immunity, knockback impulse/decay |
 | `targeting.ts` | `TargetingSystem`: deterministic nearest valid target in weapon range using squared distance; range measured to target edge; tie-break by lowest id; ignores dead, spawning, despawning and non-targetable foes |
 | `enemies.ts` | Data-driven `EnemyDef` entries (Basic grunt, Fast grunt, Ranged grunt, Heavy grunt, charger, bloater), `createEnemyState`, `WAVE_PLANS`, `wavePlanFor(seed, roomId, rng?)` drawn from injected RNG |
@@ -71,7 +77,7 @@ Progression and services sit beside the loop:
 ## Rendering
 
 - Virtual resolution: 480 × 270; backing store is `480·s × 270·s` for integer `s` from device pixel ratio and CSS size.
-- Pixel textures are generated once and reused; sprites are pooled for bullets, glows and effects.
+- Pixel textures are generated once and reused; sprites are pooled for bullets, glows, effects and enemy nodes (container, body and shadow reused between waves, capped at 32).
 - World actors share one `sortableChildren` container and set `zIndex` to the ground footprint bottom. Fake height (`z`, roll arc, spawn rise, hit hop) moves only lift containers; shadows stay on the ground.
 - Touch controls are drawn on a stage-level overlay layer in backing pixels from CSS-pixel visuals.
 - Enemy sprite family, tint, scale and telegraphs derive from `ENEMY_DEFS` behavior (`chase`, `evasive`, `ranged`, `charger`, `area`) instead of hardcoded kind checks. Dedicated pixel art per new archetype is still pending.
@@ -101,7 +107,7 @@ Progression and services sit beside the loop:
 
 ### Incomplete
 
-- Milestone 1 architecture: `TargetingSystem`, `physics.ts`, `ProceduralAssets`, data-driven enemies and injected-RNG wave spawning are in place. Projectile movement/collision still lives inside `roomSim.ts`; `combatSim.ts` is a legacy boss-only simulation kept for type/roll helpers and now uses `resolveDamage` and `TargetingSystem`.
+- Milestone 1 architecture: `TargetingSystem`, `physics.ts`, `ProceduralAssets`, `weapons.ts`, `projectiles.ts`, `roomWaves.ts`, data-driven enemies and injected-RNG wave spawning are in place. Projectile hit resolution and event/damage application still live in `roomSim.ts` (helpers are shared from `projectiles.ts`); `combatSim.ts` is a legacy boss-only simulation kept for type/roll helpers and uses `resolveDamage`, `TargetingSystem`, `weapons.ts` and `projectiles.ts`.
 - Enemy behaviors: chase, evasive, ranged, charger and area are implemented; defensive behavior and elite mutations are not.
 - New enemy kinds reuse grunt/spitter pixel art with behavior-driven tint/scale/glow; dedicated sprites and distinct death effects are pending.
 - Real Android device touch/multitouch/60 FPS testing has not been done; cloud preview has no WebGL.

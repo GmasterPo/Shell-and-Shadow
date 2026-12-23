@@ -19,7 +19,8 @@ Priority order: core combat and controls → weapons/synergies/evolution → eli
 - [x] Boss attack patterns (Warden radial rings and aimed bursts)
 - [x] PixiJS v8 renderer, 480×270 integer scaling, Y-sort, fake height, pooled sprites, effects
 - [x] Automated checks for RNG, rooms, collision, combat, AI, saves, weekly fairness and controls
-- [~] Projectile movement and collision are still inside `roomSim.ts`; extract into a pure projectile module when weapon variety grows
+- [x] Pure projectile module (`projectiles.ts`) and data-driven `WeaponDef` adapter (`weapons.ts`); room and legacy boss simulations share them. Projectile event/damage resolution stays in the simulations until the Phase 2 multi-projectile weapon catalog
+- [x] Pure `roomWaves.ts` wave planner with injected RNG (`planRoomWave`, `instantiateWave`), extracted from `roomSim.ts`
 - [~] Dedicated pixel art for fast_grunt/heavy_grunt/charger/bloater and enemy status visuals (behavior-driven tint/scale/glow placeholders now)
 - [x] Evasive enemy behavior (Fast Grunt weaving approach)
 - [ ] Split oversized `roomSim.ts` into cohesive pure modules without behavior changes

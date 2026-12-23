@@ -1,5 +1,34 @@
 # Changelog
 
+## 2026-12-23 — Milestone 1 amendment: architectural recommendations
+
+Note: the recommendation review document was not present in the repository or chat. The open Milestone 1 audit recommendations were treated as approved for this pass.
+
+### Added
+
+- `src/game/weapons.ts`: data-driven `WeaponDef`, `weaponFromConfig(config)` adapter (keeps Milestone 1 balance), `fireCooldown()`; extension point for the Phase 2 weapon catalog.
+- `src/game/projectiles.ts`: pure `createPlayerBolt`, `createEnemyOrb`, `advanceBullet`, bounds check and hit-test helpers shared by `roomSim.ts` and legacy `combatSim.ts`.
+- `src/game/roomWaves.ts`: pure `planRoomWave(room, seed, rng)` and `instantiateWave(plan, nextId)`; boss Warden position and escorts included.
+- Enemy sprite node pool in `PixiRenderer` (container, lift body and shadow reused between waves, capped at 32, cleared on room change/destroy).
+- `tests/amendments.test.ts`: weapon adapter/override/cooldown, projectile spawn/motion/bounds/hit tests, wave planner RNG/boss/escort/delay/id tests.
+
+### Changed
+
+- `roomSim.ts`: attack uses `weaponFromConfig`/`createPlayerBolt`; enemy orbs use `createEnemyOrb`; bullet motion and hit checks use `projectiles.ts`; wave spawning delegates planning and enemy creation to `roomWaves.ts`. Gameplay balance and events are unchanged.
+- `combatSim.ts`: player bolts and projectile motion use `weapons.ts`/`projectiles.ts`; boss hit check uses `bulletHitsCircle`.
+- `PixiRenderer.ts`: enemy nodes are pooled instead of destroyed every wave.
+- `AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, `README.md` updated for the new modules and extension points.
+
+### Deferred / not implemented
+
+- Dedicated pixel art per new enemy archetype and status visuals: deferred because visuals cannot be checked in this workspace (no WebGL preview).
+- Android device touch/60 FPS profiling and GitHub push: not possible here (no Android device, no GitHub credentials).
+- Remaining `roomSim.ts` split (movement/combat loops) and Phase 2 multi-projectile/synergy systems: deferred; `weapons.ts`/`projectiles.ts` interfaces are the extension points.
+
+### Verification
+
+- `npm run typecheck` pass; `npm test` 217 checks pass; `npm run build` pass.
+
 ## 2026-12-23 — Milestone 1: playable combat vertical slice
 
 ### Added

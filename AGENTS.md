@@ -25,8 +25,8 @@ This repository is **Shell & Shadow: Roguelike**. GitHub (`GmasterPo/Shell-and-S
 
 | Area | Files | May import |
 | --- | --- | --- |
-| RNG & data | `rng.ts`, `modes.ts`, `items.ts`, `config.ts`, `enemies.ts`, `weekly.ts` | pure TS only |
-| Combat & AI | `combat.ts`, `targeting.ts`, `enemyAI.ts`, `combatSim.ts`, `roomSim.ts`, `turretPatterns.ts` | RNG, data, physics, roomGenerator; **no DOM/Pixi** |
+| RNG & data | `rng.ts`, `modes.ts`, `items.ts`, `config.ts`, `enemies.ts`, `weapons.ts`, `weekly.ts` | pure TS only |
+| Combat & AI | `combat.ts`, `targeting.ts`, `enemyAI.ts`, `projectiles.ts`, `roomWaves.ts`, `combatSim.ts`, `roomSim.ts`, `turretPatterns.ts` | RNG, data, physics, roomGenerator; **no DOM/Pixi** |
 | Physics | `physics.ts` | pure TS only; **no gameplay state, DOM or Pixi** |
 | World | `roomGenerator.ts` | RNG, physics; **no DOM/Pixi** |
 | Progression | `progression.ts`, `loot.ts` | data, RNG; **no DOM/Pixi/Supabase** |

@@ -1,4 +1,6 @@
 import type { GameConfig } from "./config";
+import { mathRandomRng } from "./rng";
+import { aimDirection, findClosestValidTarget } from "./targeting";
 
 /**
  * Pure Phase 1 combat core.
@@ -12,8 +14,8 @@ import type { GameConfig } from "./config";
 export type Vec2 = { x: number; y: number };
 export type Rng = () => number;
 export type RunStatus = "playing" | "victory" | "defeat";
-export type BulletOwner = "boss" | "player";
-export type BulletKind = "ring" | "burst" | "bolt";
+export type BulletOwner = "boss" | "player" | "enemy";
+export type BulletKind = "ring" | "burst" | "bolt" | "orb";
 
 export type Bullet = {
   id: number;
@@ -94,6 +96,8 @@ export type CombatState = {
 export type ControlState = {
   moveX: number;
   moveY: number;
+  /** True while the attack button (or its keyboard fallback) is held. */
+  attack: boolean;
   rollDir: Vec2 | null;
 };
 
@@ -120,6 +124,8 @@ export type CombatStepResult = {
 
 const MOVE_DEADZONE = 0.08;
 const MAX_STEP = 0.05;
+/** Shared empty list so boss-only targeting never allocates per frame. */
+const NO_ENEMIES: readonly never[] = [];
 /** Roll speed starts at 1.0x and falls to 0.58x by the end of the roll. */
 const ROLL_SPEED_FLOOR = 0.58;
 
@@ -133,7 +139,7 @@ function clamp01(value: number): number {
  * Position depends only on progress, so the roll covers the same distance
  * at any frame rate.
  */
-function rollTravel(progress: number, speed: number, duration: number): number {
+export function rollTravel(progress: number, speed: number, duration: number): number {
   const p = clamp01(progress);
   return (
     speed *
@@ -303,8 +309,10 @@ export function createInitialState(config: GameConfig): CombatState {
  *
  * - Movement is time-based and integrated with dt, so speed does not depend
  *   on frame rate.
- * - Auto-fire works Archero style: the hero stands still, auto-aims at the
- *   boss and fires. Moving or rolling holds fire.
+ * - Attack input is independent of movement: while the attack button is
+ *   held, the closest valid target in weapon range is selected and the weapon
+ *   fires toward it whenever its cooldown is ready. Moving or rolling never
+ *   blocks fire, and no target means no shot and no cooldown cost.
  * - A dodge roll travels a fixed analytic distance, grants i-frames and
  *   exposes a fake z height arc for the renderer. Hit tests stay on the floor.
  */
@@ -313,7 +321,7 @@ export function stepCombat(
   controls: ControlState,
   dt: number,
   config: GameConfig,
-  random: Rng = Math.random,
+  random: Rng = mathRandomRng,
 ): CombatStepResult {
   if (state.status !== "playing") {
     return { state, events: [] };
@@ -336,6 +344,7 @@ export function stepCombat(
   player.rollCooldown = Math.max(0, player.rollCooldown - step);
   player.hurtInvuln = Math.max(0, player.hurtInvuln - step);
   player.hitFlash = Math.max(0, player.hitFlash - step * 5);
+  player.fireTimer = Math.max(0, player.fireTimer - step);
   boss.hitFlash = Math.max(0, boss.hitFlash - step * 6);
 
   // Roll start: a short, fast move with invulnerability frames.
@@ -408,9 +417,11 @@ export function stepCombat(
       const scale = (length > 1 ? 1 / length : 1) * config.player.speed;
       player.vx = controls.moveX * scale;
       player.vy = controls.moveY * scale;
-      const velocityLength = Math.hypot(player.vx, player.vy) || 1;
-      player.facingX = player.vx / velocityLength;
-      player.facingY = player.vy / velocityLength;
+      if (!controls.attack) {
+        const velocityLength = Math.hypot(player.vx, player.vy) || 1;
+        player.facingX = player.vx / velocityLength;
+        player.facingY = player.vy / velocityLength;
+      }
     } else {
       player.vx = 0;
       player.vy = 0;
@@ -463,19 +474,30 @@ export function stepCombat(
     }
   }
 
-  // Archero-style stop-and-shoot: fire only while standing still and grounded.
-  // Auto-aim turns the hero toward the boss and fires along that line.
-  const movingInput = Math.hypot(controls.moveX, controls.moveY) > MOVE_DEADZONE;
-  const stationary = !movingInput && player.rollTimer <= 0;
-
-  if (stationary && boss.hp > 0) {
-    player.fireTimer -= step;
-    if (player.fireTimer <= 0) {
-      const dx = boss.x - player.x;
-      const dy = boss.y - player.y;
-      const length = Math.hypot(dx, dy) || 1;
-      const nx = dx / length;
-      const ny = dy / length;
+  // Independent attack input: fire toward the closest valid target in range
+  // only when the attack button is held and the weapon cooldown is ready.
+  if (controls.attack && player.fireTimer <= 0) {
+    const bossTarget =
+      boss.hp > 0
+        ? {
+            id: -1,
+            kind: "warden",
+            x: boss.x,
+            y: boss.y,
+            radius: boss.radius,
+            hp: boss.hp,
+          }
+        : null;
+    const target = findClosestValidTarget(
+      player,
+      NO_ENEMIES,
+      config.player.boltRange,
+      bossTarget,
+    );
+    const aim = target ? aimDirection(player, target) : null;
+    if (aim) {
+      const nx = aim.x;
+      const ny = aim.y;
 
       bullets.push({
         id: nextBulletId++,

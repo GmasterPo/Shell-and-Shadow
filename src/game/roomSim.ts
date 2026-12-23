@@ -1,0 +1,1142 @@
+import type {
+  BossState,
+  Bullet,
+  BulletOwner,
+  CombatStats,
+  PlayerState,
+  Rng,
+  RunStatus,
+} from "./combatSim";
+import { rollTravel } from "./combatSim";
+import type { GameConfig } from "./config";
+import {
+  ROOM_HEIGHT,
+  ROOM_WIDTH,
+  TileType,
+  buildMovementSolids,
+  buildWallRects,
+  circleIntersectsRect,
+  cloneRoom,
+  doorArrivalPoint,
+  generateDungeon,
+  pointInRect,
+  type DoorSide,
+  type Prop,
+  type PropKind,
+  type Rect,
+  type Room,
+  type SeedInput,
+  type Vec2,
+} from "./roomGenerator";
+import { mathRandomRng } from "./rng";
+import { aimDirection, findClosestValidTarget } from "./targeting";
+import {
+  createPatternState,
+  stepTurretPatterns,
+  type PatternEvent,
+  type PatternState,
+} from "./turretPatterns";
+
+/**
+ * Room combat simulation. Pure TypeScript: no DOM, Pixi or renderer imports.
+ *
+ * It drives the roomGenerator data: a 22x14 tile room with pits, 2.5D cover
+ * props, edge doors, enemy waves and the Warden boss room. Every random
+ * value arrives through the injected Rng, and the dungeon itself is built
+ * from the run seed, so a seeded run replays identically.
+ */
+
+export type EnemyKind = "grunt" | "spitter";
+export type EnemyTargetKind = EnemyKind | "warden";
+
+export type EnemyState = {
+  id: number;
+  kind: EnemyKind;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  hp: number;
+  maxHp: number;
+  radius: number;
+  hitFlash: number;
+  fireTimer: number;
+  facingX: number;
+  facingY: number;
+  /** Seconds until the enemy finishes rising from its spawn point. */
+  spawnDelay: number;
+  wobble: number;
+};
+
+type EnemyDef = {
+  hp: number;
+  speed: number;
+  radius: number;
+  contactDamage: number;
+  fireInterval: number;
+  bulletSpeed: number;
+  bulletRadius: number;
+  bulletDamage: number;
+  bulletTtl: number;
+  preferredMin: number;
+  preferredMax: number;
+  range: number;
+};
+
+export const ENEMY_DEFS: Record<EnemyKind, EnemyDef> = {
+  grunt: {
+    hp: 26,
+    speed: 48,
+    radius: 8,
+    contactDamage: 8,
+    fireInterval: 0,
+    bulletSpeed: 0,
+    bulletRadius: 0,
+    bulletDamage: 0,
+    bulletTtl: 0,
+    preferredMin: 0,
+    preferredMax: 0,
+    range: 0,
+  },
+  spitter: {
+    hp: 20,
+    speed: 34,
+    radius: 8,
+    contactDamage: 6,
+    fireInterval: 1.8,
+    bulletSpeed: 112,
+    bulletRadius: 3.8,
+    bulletDamage: 8,
+    bulletTtl: 3.2,
+    preferredMin: 70,
+    preferredMax: 120,
+    range: 190,
+  },
+};
+
+export type RoomCombatStats = CombatStats & {
+  enemiesDefeated: number;
+  enemyBulletsSpawned: number;
+  barrelsBroken: number;
+  tablesFlipped: number;
+  roomsCleared: number;
+  roomTransitions: number;
+};
+
+export type RoomCombatState = {
+  status: RunStatus;
+  elapsed: number;
+  /** Same shape as CombatState.player, so renderers and tuning stay shared. */
+  player: PlayerState;
+  /** The Warden. hp is 0 outside its boss room. */
+  boss: BossState;
+  bullets: Bullet[];
+  nextBulletId: number;
+  stats: RoomCombatStats;
+  seed: string;
+  rooms: Room[];
+  currentRoomId: string;
+  exitRoomId: string;
+  enemies: EnemyState[];
+  nextEnemyId: number;
+  /** Current room id while the Warden is alive, otherwise null. */
+  bossRoomId: string | null;
+  /** Short pause after entering a room before doors can trigger again. */
+  roomCooldown: number;
+};
+
+export type ControlState = {
+  moveX: number;
+  moveY: number;
+  /** True while the attack button (or its keyboard fallback) is held. */
+  attack: boolean;
+  rollDir: Vec2 | null;
+};
+
+export type RoomCombatEvent =
+  | { type: "dodge"; x: number; y: number; dirX: number; dirY: number }
+  | { type: "graze"; x: number; y: number }
+  | { type: "perfect-dodge"; x: number; y: number }
+  | {
+      type: "player-hit";
+      x: number;
+      y: number;
+      damage: number;
+      hpAfter: number;
+      source: "contact" | "ring" | "burst" | "orb";
+    }
+  | {
+      type: "enemy-hit";
+      x: number;
+      y: number;
+      damage: number;
+      enemyId: number;
+      kind: EnemyTargetKind;
+    }
+  | {
+      type: "enemy-killed";
+      x: number;
+      y: number;
+      enemyId: number;
+      kind: EnemyTargetKind;
+    }
+  | { type: "boss-hit"; x: number; y: number; damage: number }
+  | { type: "prop-hit"; x: number; y: number; propId: string; kind: PropKind }
+  | {
+      type: "prop-destroyed";
+      x: number;
+      y: number;
+      propId: string;
+      kind: PropKind;
+      barrel: boolean;
+    }
+  | {
+      type: "table-flipped";
+      x: number;
+      y: number;
+      propId: string;
+      dirX: number;
+      dirY: number;
+    }
+  | { type: "room-entered"; roomId: string; template: string; locked: boolean }
+  | { type: "wave-spawned"; roomId: string; count: number; boss: boolean }
+  | { type: "room-cleared"; roomId: string }
+  | { type: "bullet-blocked"; x: number; y: number; owner: BulletOwner }
+  | { type: "victory"; x: number; y: number }
+  | { type: "defeat"; x: number; y: number };
+
+export type RoomStepResult = {
+  state: RoomCombatState;
+  pattern: PatternState;
+  events: RoomCombatEvent[];
+  patternEvents: PatternEvent[];
+};
+
+const MOVE_DEADZONE = 0.08;
+const MAX_STEP = 0.05;
+
+/* ------------------------------------------------------------------ */
+/* Initial state                                                       */
+/* ------------------------------------------------------------------ */
+
+export function createRoomCombatState(
+  config: GameConfig,
+  seed?: SeedInput,
+  rng?: Rng,
+): RoomCombatState {
+  const dungeon = generateDungeon(seed, rng);
+  const rooms = dungeon.rooms.map(cloneRoom);
+  const start =
+    rooms.find((room) => room.id === dungeon.startRoomId) ?? rooms[0];
+  const p = config.player;
+  const b = config.boss;
+
+  return {
+    status: "playing",
+    elapsed: 0,
+    player: {
+      x: start.playerStart.x,
+      y: start.playerStart.y,
+      vx: 0,
+      vy: 0,
+      hp: p.maxHp,
+      maxHp: p.maxHp,
+      radius: p.radius,
+      facingX: 0,
+      facingY: -1,
+      z: 0,
+      rollTimer: 0,
+      rollDuration: p.rollDuration,
+      rollElapsed: 0,
+      rollDirX: 0,
+      rollDirY: -1,
+      iFrameTimer: 0,
+      rollCooldown: 0,
+      hurtInvuln: 0,
+      rollId: 0,
+      perfectRollId: -1,
+      fireTimer: 0.2,
+      hitFlash: 0,
+    },
+    boss: {
+      x: start.playerStart.x,
+      y: start.playerStart.y,
+      hp: 0,
+      maxHp: b.maxHp,
+      radius: b.radius,
+      turretAngle: -Math.PI / 2,
+      turretOrbit: b.turretOrbit,
+      turretRadius: b.turretRadius,
+      hitFlash: 0,
+    },
+    bullets: [],
+    nextBulletId: 1,
+    stats: {
+      shotsFired: 0,
+      shotsHit: 0,
+      damageDealt: 0,
+      damageTaken: 0,
+      hitsTaken: 0,
+      dodges: 0,
+      perfectDodges: 0,
+      grazes: 0,
+      bossBulletsSpawned: 0,
+      enemiesDefeated: 0,
+      enemyBulletsSpawned: 0,
+      barrelsBroken: 0,
+      tablesFlipped: 0,
+      roomsCleared: 0,
+      roomTransitions: 0,
+    },
+    seed: dungeon.seed,
+    rooms,
+    currentRoomId: start.id,
+    exitRoomId: dungeon.exitRoomId,
+    enemies: [],
+    nextEnemyId: 1,
+    bossRoomId: null,
+    roomCooldown: 0,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Small helpers                                                       */
+/* ------------------------------------------------------------------ */
+
+export function roomById(
+  state: RoomCombatState,
+  roomId: string,
+): Room | undefined {
+  return state.rooms.find((room) => room.id === roomId);
+}
+
+export function currentRoom(state: RoomCombatState): Room {
+  return roomById(state, state.currentRoomId) ?? state.rooms[0];
+}
+
+export function isBossActive(state: RoomCombatState, room: Room): boolean {
+  return state.bossRoomId === room.id && state.boss.hp > 0;
+}
+
+function activeProps(room: Room): Prop[] {
+  return room.props.filter((prop) => prop.solid && prop.state !== "destroyed");
+}
+
+function lockedDoorRects(room: Room): Rect[] {
+  return room.doors.filter((door) => door.locked).map((door) => door.block);
+}
+
+function movementSolids(room: Room): Rect[] {
+  return [
+    ...buildMovementSolids(room),
+    ...activeProps(room).map((prop) => prop.collision),
+    ...lockedDoorRects(room),
+  ];
+}
+
+/**
+ * Axis-separated AABB movement against a set of solid rectangles. Clamping
+ * straight to the blocking edge keeps travel independent of frame rate.
+ */
+function moveWithSolids(
+  solids: Rect[],
+  x: number,
+  y: number,
+  half: number,
+  dx: number,
+  dy: number,
+): Vec2 {
+  let nx = x + dx;
+  if (dx !== 0) {
+    for (const r of solids) {
+      if (y + half <= r.y || y - half >= r.y + r.height) continue;
+      if (nx + half <= r.x || nx - half >= r.x + r.width) continue;
+      nx = dx > 0 ? Math.min(nx, r.x - half) : Math.max(nx, r.x + r.width + half);
+    }
+  }
+
+  let ny = y + dy;
+  if (dy !== 0) {
+    for (const r of solids) {
+      if (nx + half <= r.x || nx - half >= r.x + r.width) continue;
+      if (ny + half <= r.y || ny - half >= r.y + r.height) continue;
+      ny = dy > 0 ? Math.min(ny, r.y - half) : Math.max(ny, r.y + r.height + half);
+    }
+  }
+
+  nx = Math.max(half, Math.min(ROOM_WIDTH - half, nx));
+  ny = Math.max(half, Math.min(ROOM_HEIGHT - half, ny));
+  return { x: nx, y: ny };
+}
+
+function spawnEnemy(
+  state: RoomCombatState,
+  kind: EnemyKind,
+  point: Vec2,
+  delay: number,
+): EnemyState {
+  const def = ENEMY_DEFS[kind];
+  const id = state.nextEnemyId;
+  state.nextEnemyId += 1;
+  const enemy: EnemyState = {
+    id,
+    kind,
+    x: point.x,
+    y: point.y,
+    vx: 0,
+    vy: 0,
+    hp: def.hp,
+    maxHp: def.hp,
+    radius: def.radius,
+    hitFlash: 0,
+    fireTimer: 0.9 + (id % 3) * 0.35,
+    facingX: 0,
+    facingY: 1,
+    spawnDelay: delay,
+    wobble: (id * 1.7) % (Math.PI * 2),
+  };
+  state.enemies.push(enemy);
+  return enemy;
+}
+
+/**
+ * Lock the room doors and spawn its wave from the room's spawn points.
+ * Boss rooms spawn the Warden at the boss spawn point plus two grunt escorts.
+ */
+function spawnWave(
+  state: RoomCombatState,
+  room: Room,
+  config: GameConfig,
+  events: RoomCombatEvent[],
+): void {
+  for (const door of room.doors) door.locked = true;
+
+  const points = room.spawnPoints;
+  if (points.length === 0) return;
+  let count = 0;
+  let boss = false;
+
+  if (room.role === "boss") {
+    const spawn = room.bossSpawn ?? room.playerStart;
+    const b = config.boss;
+    state.boss = {
+      x: spawn.x,
+      y: spawn.y,
+      hp: b.maxHp,
+      maxHp: b.maxHp,
+      radius: b.radius,
+      turretAngle: -Math.PI / 2,
+      turretOrbit: b.turretOrbit,
+      turretRadius: b.turretRadius,
+      hitFlash: 0,
+    };
+    state.bossRoomId = room.id;
+    boss = true;
+    count += 1;
+    const escorts = Math.min(2, points.length);
+    for (let i = 0; i < escorts; i += 1) {
+      spawnEnemy(state, "grunt", points[i], 0.3 + i * 0.3);
+      count += 1;
+    }
+  } else {
+    const plan: EnemyKind[] = ["grunt", "grunt", "spitter", "grunt"];
+    for (let i = 0; i < plan.length; i += 1) {
+      spawnEnemy(state, plan[i], points[i % points.length], i * 0.24);
+      count += 1;
+    }
+  }
+
+  events.push({ type: "wave-spawned", roomId: room.id, count, boss });
+}
+
+function separateEnemies(
+  enemies: EnemyState[],
+  solids: Rect[],
+): void {
+  for (let i = 0; i < enemies.length; i += 1) {
+    const a = enemies[i];
+    if (a.hp <= 0 || a.spawnDelay > 0) continue;
+    for (let j = i + 1; j < enemies.length; j += 1) {
+      const b = enemies[j];
+      if (b.hp <= 0 || b.spawnDelay > 0) continue;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dist = Math.hypot(dx, dy) || 0.001;
+      const min = a.radius + b.radius + 1;
+      if (dist >= min) continue;
+      const push = (min - dist) / 2;
+      const nx = dx / dist;
+      const ny = dy / dist;
+      const am = moveWithSolids(solids, a.x, a.y, a.radius, -nx * push, -ny * push);
+      const bm = moveWithSolids(solids, b.x, b.y, b.radius, nx * push, ny * push);
+      a.x = am.x;
+      a.y = am.y;
+      b.x = bm.x;
+      b.y = bm.y;
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Main step                                                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Advance room combat by dt seconds.
+ *
+ * - Movement is time-based with exact edge clamping, so it is frame-rate
+ *   independent. Walls, pits, locked doors and the bottom-50% prop hitboxes
+ *   all block the hero.
+ * - Auto-aim attack: while the attack button is held, the closest valid
+ *   target (enemy or Warden) in weapon range is selected and the weapon fires
+ *   toward it whenever the cooldown is ready. Movement and attack are fully
+ *   independent, so the hero can move, roll and fire at the same time.
+ * - Rolling grants i-frames and a fake z arc; rolling into a table flips it.
+ * - Entering an uncleared room locks its doors and spawns a wave. Clearing
+ *   every enemy unlocks the doors again.
+ */
+export function stepRoomCombat(
+  state: RoomCombatState,
+  pattern: PatternState,
+  controls: ControlState,
+  dt: number,
+  config: GameConfig,
+  random: Rng = mathRandomRng,
+): RoomStepResult {
+  if (state.status !== "playing") {
+    return { state, pattern, events: [], patternEvents: [] };
+  }
+  const step = Math.max(0, Math.min(dt, MAX_STEP));
+  if (step <= 0) {
+    return { state, pattern, events: [], patternEvents: [] };
+  }
+
+  const events: RoomCombatEvent[] = [];
+  let patternNext = pattern;
+  let patternEvents: PatternEvent[] = [];
+
+  // Working copy: the previous state stays untouched.
+  const next: RoomCombatState = {
+    ...state,
+    rooms: state.rooms.map(cloneRoom),
+    player: { ...state.player },
+    boss: { ...state.boss },
+    bullets: state.bullets.map((bullet) => ({ ...bullet })),
+    stats: { ...state.stats },
+    enemies: state.enemies.map((enemy) => ({ ...enemy })),
+  };
+  const player = next.player;
+  const room = currentRoom(next);
+  let nextBulletId = state.nextBulletId;
+
+  // Independent timers.
+  next.roomCooldown = Math.max(0, next.roomCooldown - step);
+  player.iFrameTimer = Math.max(0, player.iFrameTimer - step);
+  player.rollCooldown = Math.max(0, player.rollCooldown - step);
+  player.hurtInvuln = Math.max(0, player.hurtInvuln - step);
+  player.hitFlash = Math.max(0, player.hitFlash - step * 5);
+  player.fireTimer = Math.max(0, player.fireTimer - step);
+  next.boss.hitFlash = Math.max(0, next.boss.hitFlash - step * 6);
+
+  // Roll start.
+  if (controls.rollDir && player.rollCooldown <= 0 && player.rollTimer <= 0) {
+    const length = Math.hypot(controls.rollDir.x, controls.rollDir.y);
+    const dx = length > 0.001 ? controls.rollDir.x / length : player.facingX;
+    const dy = length > 0.001 ? controls.rollDir.y / length : player.facingY;
+    const rollDuration = Math.max(0.05, config.player.rollDuration);
+
+    player.rollDuration = rollDuration;
+    player.rollElapsed = 0;
+    player.rollTimer = rollDuration;
+    player.iFrameTimer = Math.min(
+      Math.max(0, config.player.iFrameDuration),
+      rollDuration,
+    );
+    player.rollCooldown = Math.max(config.player.rollCooldown, 0.05);
+    player.rollDirX = dx;
+    player.rollDirY = dy;
+    player.facingX = dx;
+    player.facingY = dy;
+    player.z = 0;
+    player.rollId += 1;
+    next.stats.dodges += 1;
+    events.push({ type: "dodge", x: player.x, y: player.y, dirX: dx, dirY: dy });
+  }
+
+  // Movement inside the room.
+  const solids = movementSolids(room);
+  const beforeX = player.x;
+  const beforeY = player.y;
+  const rollingThisStep = player.rollTimer > 0;
+
+  if (player.rollTimer > 0) {
+    const duration = Math.max(0.05, player.rollDuration);
+    const prevElapsed = Math.min(duration, player.rollElapsed);
+    const nextElapsed = Math.min(duration, prevElapsed + step);
+    const prevProgress = prevElapsed / duration;
+    const progress = nextElapsed / duration;
+    const stepDistance =
+      rollTravel(progress, config.player.rollSpeed, duration) -
+      rollTravel(prevProgress, config.player.rollSpeed, duration);
+    const moved = moveWithSolids(
+      solids,
+      player.x,
+      player.y,
+      player.radius,
+      player.rollDirX * stepDistance,
+      player.rollDirY * stepDistance,
+    );
+
+    player.x = moved.x;
+    player.y = moved.y;
+    player.rollElapsed = nextElapsed;
+    player.rollTimer = nextElapsed >= duration ? 0 : duration - nextElapsed;
+    player.z =
+      player.rollTimer > 0
+        ? 4 * Math.max(0, config.player.rollZHeight) * progress * (1 - progress)
+        : 0;
+  } else {
+    const length = Math.hypot(controls.moveX, controls.moveY);
+    if (length > MOVE_DEADZONE) {
+      const scale = (length > 1 ? 1 / length : 1) * config.player.speed;
+      player.vx = controls.moveX * scale;
+      player.vy = controls.moveY * scale;
+      if (!controls.attack) {
+        const velocityLength = Math.hypot(player.vx, player.vy) || 1;
+        player.facingX = player.vx / velocityLength;
+        player.facingY = player.vy / velocityLength;
+      }
+    } else {
+      player.vx = 0;
+      player.vy = 0;
+    }
+
+    const moved = moveWithSolids(
+      solids,
+      player.x,
+      player.y,
+      player.radius,
+      player.vx * step,
+      player.vy * step,
+    );
+    player.x = moved.x;
+    player.y = moved.y;
+    player.z = 0;
+  }
+
+  // Actual velocity for renderers and feedback (includes edge clamping).
+  player.vx = (player.x - beforeX) / step;
+  player.vy = (player.y - beforeY) / step;
+
+  // Flip-able tables tip over when the rolling hero bumps into them.
+  if (rollingThisStep) {
+    for (const prop of room.props) {
+      if (prop.state !== "intact" || !prop.flipable) continue;
+      if (
+        !circleIntersectsRect(
+          player.x,
+          player.y,
+          player.radius + 2,
+          prop.collision,
+        )
+      ) {
+        continue;
+      }
+      prop.state = "flipped";
+      prop.flippedDirX = player.rollDirX;
+      prop.flippedDirY = player.rollDirY;
+      next.stats.tablesFlipped += 1;
+      events.push({
+        type: "table-flipped",
+        x: prop.x,
+        y: prop.y - prop.depth / 2,
+        propId: prop.id,
+        dirX: player.rollDirX,
+        dirY: player.rollDirY,
+      });
+    }
+  }
+
+  // Boss body contact pushes the hero and can hurt.
+  const bossActiveNow = isBossActive(next, room);
+  if (bossActiveNow) {
+    const bossDx = player.x - next.boss.x;
+    const bossDy = player.y - next.boss.y;
+    const bossDist = Math.hypot(bossDx, bossDy);
+    const minBossDist = next.boss.radius + player.radius + 1;
+    if (bossDist < minBossDist) {
+      const nx = bossDist > 0.001 ? bossDx / bossDist : player.facingX;
+      const ny = bossDist > 0.001 ? bossDy / bossDist : player.facingY;
+      player.x = Math.max(
+        player.radius,
+        Math.min(ROOM_WIDTH - player.radius, next.boss.x + nx * minBossDist),
+      );
+      player.y = Math.max(
+        player.radius,
+        Math.min(ROOM_HEIGHT - player.radius, next.boss.y + ny * minBossDist),
+      );
+
+      if (player.iFrameTimer <= 0 && player.hurtInvuln <= 0) {
+        const dealt = Math.min(player.hp, config.boss.contactDamage);
+        player.hp -= dealt;
+        player.hurtInvuln = config.player.hitInvulnerability;
+        player.hitFlash = 1;
+        next.stats.hitsTaken += 1;
+        next.stats.damageTaken += dealt;
+        events.push({
+          type: "player-hit",
+          x: player.x,
+          y: player.y,
+          damage: dealt,
+          hpAfter: player.hp,
+          source: "contact",
+        });
+      }
+    }
+  }
+
+  // Independent attack input: holding the attack button fires at the closest
+  // valid target in weapon range whenever the cooldown is ready. Moving or
+  // rolling never blocks fire. No target means no shot and no cooldown cost;
+  // target selection only runs when an attack can actually happen.
+  if (controls.attack && player.fireTimer <= 0) {
+    const bossTarget = isBossActive(next, room)
+      ? {
+          id: -1,
+          kind: "warden",
+          x: next.boss.x,
+          y: next.boss.y,
+          radius: next.boss.radius,
+          hp: next.boss.hp,
+        }
+      : null;
+    const target = findClosestValidTarget(
+      player,
+      next.enemies,
+      config.player.boltRange,
+      bossTarget,
+    );
+    const aim = target ? aimDirection(player, target) : null;
+    if (aim) {
+      const nx = aim.x;
+      const ny = aim.y;
+
+      next.bullets.push({
+        id: nextBulletId,
+        owner: "player",
+        kind: "bolt",
+        x: player.x + nx * (player.radius + 2),
+        y: player.y + ny * (player.radius + 2),
+        vx: nx * config.player.boltSpeed,
+        vy: ny * config.player.boltSpeed,
+        radius: config.player.boltRadius,
+        damage: config.player.boltDamage,
+        ttl: 2.0,
+        age: 0,
+        grazed: true,
+        seed: random(),
+      });
+      nextBulletId += 1;
+      next.stats.shotsFired += 1;
+      player.facingX = nx;
+      player.facingY = ny;
+      player.fireTimer = Math.max(0.04, config.player.fireInterval);
+    }
+  }
+
+  // Enemy AI: grunts chase, spitters keep their distance and fire orbs.
+  for (const enemy of next.enemies) {
+    if (enemy.hp <= 0) continue;
+    if (enemy.spawnDelay > 0) {
+      enemy.spawnDelay = Math.max(0, enemy.spawnDelay - step);
+      continue;
+    }
+    enemy.hitFlash = Math.max(0, enemy.hitFlash - step * 5);
+
+    const def = ENEMY_DEFS[enemy.kind];
+    const dx = player.x - enemy.x;
+    const dy = player.y - enemy.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    const nx = dx / dist;
+    const ny = dy / dist;
+    enemy.facingX = nx;
+    enemy.facingY = ny;
+
+    let moveX = 0;
+    let moveY = 0;
+    if (enemy.kind === "grunt") {
+      if (dist > enemy.radius + player.radius + 2) {
+        moveX = nx;
+        moveY = ny;
+      }
+    } else {
+      if (dist < def.preferredMin) {
+        moveX = -nx;
+        moveY = -ny;
+      } else if (dist > def.preferredMax) {
+        moveX = nx;
+        moveY = ny;
+      } else {
+        const strafe = Math.sin(next.elapsed * 1.3 + enemy.wobble) * 0.8;
+        moveX = -ny * strafe;
+        moveY = nx * strafe;
+      }
+
+      enemy.fireTimer -= step;
+      if (enemy.fireTimer <= 0 && dist < def.range) {
+        const muzzle = enemy.radius + 2;
+        next.bullets.push({
+          id: nextBulletId,
+          owner: "enemy",
+          kind: "orb",
+          x: enemy.x + nx * muzzle,
+          y: enemy.y + ny * muzzle,
+          vx: nx * def.bulletSpeed,
+          vy: ny * def.bulletSpeed,
+          radius: def.bulletRadius,
+          damage: def.bulletDamage,
+          ttl: def.bulletTtl,
+          age: 0,
+          grazed: false,
+          seed: random(),
+        });
+        nextBulletId += 1;
+        next.stats.enemyBulletsSpawned += 1;
+        enemy.fireTimer = def.fireInterval * (0.85 + random() * 0.3);
+      }
+    }
+
+    const moveLen = Math.hypot(moveX, moveY);
+    if (moveLen > 1) {
+      moveX /= moveLen;
+      moveY /= moveLen;
+    }
+    const moved = moveWithSolids(
+      solids,
+      enemy.x,
+      enemy.y,
+      enemy.radius,
+      moveX * def.speed * step,
+      moveY * def.speed * step,
+    );
+    enemy.vx = (moved.x - enemy.x) / step;
+    enemy.vy = (moved.y - enemy.y) / step;
+    enemy.x = moved.x;
+    enemy.y = moved.y;
+
+    const distAfter = Math.hypot(player.x - enemy.x, player.y - enemy.y);
+    if (
+      distAfter < enemy.radius + player.radius + 1 &&
+      player.iFrameTimer <= 0 &&
+      player.hurtInvuln <= 0
+    ) {
+      const dealt = Math.min(player.hp, def.contactDamage);
+      player.hp -= dealt;
+      player.hurtInvuln = config.player.hitInvulnerability;
+      player.hitFlash = 1;
+      next.stats.hitsTaken += 1;
+      next.stats.damageTaken += dealt;
+      events.push({
+        type: "player-hit",
+        x: player.x,
+        y: player.y,
+        damage: dealt,
+        hpAfter: player.hp,
+        source: "contact",
+      });
+    }
+  }
+  separateEnemies(next.enemies, solids);
+
+  // Warden turret patterns reuse the existing pure pattern module.
+  next.nextBulletId = nextBulletId;
+  if (isBossActive(next, room)) {
+    const patResult = stepTurretPatterns(next, patternNext, step, config, random);
+    const patState = patResult.state as RoomCombatState;
+    next.bullets = patState.bullets;
+    next.nextBulletId = patState.nextBulletId;
+    next.boss = patState.boss;
+    next.stats = patState.stats as RoomCombatStats;
+    nextBulletId = patState.nextBulletId;
+    patternNext = patResult.pattern;
+    patternEvents = patResult.events;
+  }
+
+  // Move projectiles and resolve hits. Shots fly over pits and stop at
+  // walls, locked gates and the bottom-50% cover hitboxes.
+  const wallRects = buildWallRects(room);
+  const gateRects = lockedDoorRects(room);
+  const propHits = activeProps(room).map((prop) => ({
+    prop,
+    rect: prop.collision,
+  }));
+  const surviving: Bullet[] = [];
+
+  for (const bullet of next.bullets) {
+    const b: Bullet = { ...bullet };
+    b.age += step;
+    b.ttl -= step;
+    b.x += b.vx * step;
+    b.y += b.vy * step;
+
+    let removed = b.ttl <= 0;
+    let blocked = false;
+
+    if (
+      !removed &&
+      (b.x < -24 || b.x > ROOM_WIDTH + 24 || b.y < -24 || b.y > ROOM_HEIGHT + 24)
+    ) {
+      removed = true;
+    }
+
+    if (!removed) {
+      for (const rect of wallRects) {
+        if (pointInRect(rect, b.x, b.y)) {
+          removed = true;
+          blocked = true;
+          break;
+        }
+      }
+    }
+    if (!removed && !blocked) {
+      for (const rect of gateRects) {
+        if (pointInRect(rect, b.x, b.y)) {
+          removed = true;
+          blocked = true;
+          break;
+        }
+      }
+    }
+    if (!removed) {
+      for (const entry of propHits) {
+        const prop = entry.prop;
+        if (prop.state === "destroyed") continue;
+        if (!circleIntersectsRect(b.x, b.y, b.radius, entry.rect)) continue;
+        removed = true;
+        blocked = true;
+        if (prop.destructible) {
+          prop.hp = Math.max(0, prop.hp - Math.max(1, b.damage));
+          events.push({
+            type: "prop-hit",
+            x: b.x,
+            y: b.y,
+            propId: prop.id,
+            kind: prop.kind,
+          });
+          if (prop.hp <= 0) {
+            prop.state = "destroyed";
+            next.stats.barrelsBroken += 1;
+            events.push({
+              type: "prop-destroyed",
+              x: prop.x,
+              y: prop.y - prop.depth / 2,
+              propId: prop.id,
+              kind: prop.kind,
+              barrel: true,
+            });
+          }
+        }
+        break;
+      }
+    }
+
+    if (removed) {
+      if (blocked && b.owner === "player") {
+        events.push({ type: "bullet-blocked", x: b.x, y: b.y, owner: b.owner });
+      }
+      continue;
+    }
+
+    if (b.owner === "player") {
+      let hitEnemy = false;
+      for (const enemy of next.enemies) {
+        if (enemy.hp <= 0 || enemy.spawnDelay > 0) continue;
+        if (
+          Math.hypot(b.x - enemy.x, b.y - enemy.y) >
+          enemy.radius + b.radius
+        ) {
+          continue;
+        }
+        hitEnemy = true;
+        removed = true;
+        const dealt = Math.min(enemy.hp, b.damage);
+        enemy.hp -= dealt;
+        enemy.hitFlash = 1;
+        next.stats.shotsHit += 1;
+        next.stats.damageDealt += dealt;
+        events.push({
+          type: "enemy-hit",
+          x: b.x,
+          y: b.y,
+          damage: dealt,
+          enemyId: enemy.id,
+          kind: enemy.kind,
+        });
+        if (enemy.hp <= 0) {
+          next.stats.enemiesDefeated += 1;
+          events.push({
+            type: "enemy-killed",
+            x: enemy.x,
+            y: enemy.y,
+            enemyId: enemy.id,
+            kind: enemy.kind,
+          });
+        }
+        break;
+      }
+
+      if (
+        !hitEnemy &&
+        isBossActive(next, room) &&
+        Math.hypot(b.x - next.boss.x, b.y - next.boss.y) <=
+          next.boss.radius + b.radius
+      ) {
+        removed = true;
+        const dealt = Math.min(next.boss.hp, b.damage);
+        next.boss.hp -= dealt;
+        next.boss.hitFlash = 1;
+        next.stats.shotsHit += 1;
+        next.stats.damageDealt += dealt;
+        events.push({ type: "boss-hit", x: b.x, y: b.y, damage: dealt });
+        if (next.boss.hp <= 0) {
+          next.stats.enemiesDefeated += 1;
+          events.push({
+            type: "enemy-killed",
+            x: next.boss.x,
+            y: next.boss.y,
+            enemyId: -1,
+            kind: "warden",
+          });
+          next.bossRoomId = null;
+        }
+      }
+    } else {
+      // Enemy orb or Warden shot vs the hero.
+      const dx = b.x - player.x;
+      const dy = b.y - player.y;
+      const dist = Math.hypot(dx, dy);
+      const hitRadius = player.radius + b.radius;
+
+      if (dist <= hitRadius) {
+        if (player.iFrameTimer > 0) {
+          if (player.perfectRollId !== player.rollId) {
+            player.perfectRollId = player.rollId;
+            next.stats.perfectDodges += 1;
+            events.push({ type: "perfect-dodge", x: player.x, y: player.y });
+          }
+          b.grazed = true;
+        } else if (player.hurtInvuln <= 0) {
+          const dealt = Math.min(player.hp, b.damage);
+          player.hp -= dealt;
+          player.hurtInvuln = config.player.hitInvulnerability;
+          player.hitFlash = 1;
+          next.stats.hitsTaken += 1;
+          next.stats.damageTaken += dealt;
+          removed = true;
+          const source: "ring" | "burst" | "orb" =
+            b.owner === "enemy" ? "orb" : b.kind === "ring" ? "ring" : "burst";
+          events.push({
+            type: "player-hit",
+            x: player.x,
+            y: player.y,
+            damage: dealt,
+            hpAfter: player.hp,
+            source,
+          });
+        } else {
+          b.grazed = true;
+        }
+      } else if (
+        !b.grazed &&
+        player.iFrameTimer <= 0 &&
+        player.hurtInvuln <= 0 &&
+        dist <= hitRadius + 12
+      ) {
+        b.grazed = true;
+        next.stats.grazes += 1;
+        events.push({
+          type: "graze",
+          x: (b.x + player.x) * 0.5,
+          y: (b.y + player.y) * 0.5,
+        });
+      }
+    }
+
+    if (!removed) surviving.push(b);
+  }
+
+  next.bullets = surviving;
+  next.nextBulletId = nextBulletId;
+  next.enemies = next.enemies.filter((enemy) => enemy.hp > 0);
+  player.hp = Math.max(0, player.hp);
+  next.boss.hp = Math.max(0, next.boss.hp);
+
+  // Run end and room clear checks.
+  if (player.hp <= 0) {
+    next.status = "defeat";
+    events.push({ type: "defeat", x: player.x, y: player.y });
+  } else if (!room.cleared) {
+    const bossAlive = isBossActive(next, room);
+    if (!bossAlive && next.enemies.length === 0) {
+      room.cleared = true;
+      for (const door of room.doors) door.locked = false;
+      next.stats.roomsCleared += 1;
+      next.roomCooldown = Math.max(next.roomCooldown, 0.15);
+      events.push({ type: "room-cleared", roomId: room.id });
+      if (room.id === next.exitRoomId) {
+        next.status = "victory";
+        events.push({
+          type: "victory",
+          x: next.boss.x,
+          y: next.boss.y,
+        });
+      }
+    }
+  }
+
+  // Door transition: only unlocked doors with a linked neighbour trigger.
+  if (next.status === "playing" && next.roomCooldown <= 0) {
+    for (const door of room.doors) {
+      if (door.locked || !door.targetRoomId) continue;
+      if (!pointInRect(door.trigger, player.x, player.y)) continue;
+      const target = roomById(next, door.targetRoomId);
+      if (!target) continue;
+
+      const arrival = doorArrivalPoint(
+        door.targetSide as DoorSide,
+        player.radius,
+      );
+      next.currentRoomId = target.id;
+      player.x = arrival.x;
+      player.y = arrival.y;
+      player.vx = 0;
+      player.vy = 0;
+      player.z = 0;
+      player.rollTimer = 0;
+      player.rollElapsed = 0;
+      player.iFrameTimer = 0;
+      player.rollCooldown = 0;
+      player.fireTimer = 0.3;
+      next.bullets = [];
+      next.enemies = [];
+      next.boss = { ...next.boss, hp: 0, hitFlash: 0 };
+      next.bossRoomId = null;
+      next.roomCooldown = 0.45;
+      next.stats.roomTransitions += 1;
+      patternNext = createPatternState(config);
+
+      const locked = !target.cleared;
+      events.push({
+        type: "room-entered",
+        roomId: target.id,
+        template: target.template,
+        locked,
+      });
+      if (locked) spawnWave(next, target, config, events);
+      break;
+    }
+  }
+
+  next.elapsed = state.elapsed + step;
+  return { state: next, pattern: patternNext, events, patternEvents };
+}

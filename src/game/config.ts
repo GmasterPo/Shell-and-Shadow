@@ -15,6 +15,8 @@ export type GameConfig = {
     rollCooldown: number;
     hitInvulnerability: number;
     fireInterval: number;
+    /** Effective auto-aim range: player to target edge, in world units. */
+    boltRange: number;
     boltDamage: number;
     boltSpeed: number;
     boltRadius: number;
@@ -65,33 +67,35 @@ export type GameConfig = {
 };
 
 export const DEFAULT_CONFIG: GameConfig = {
-  world: { width: 900, height: 900 },
-  arena: { cx: 450, cy: 450, radius: 310 },
+  // World units match the generated room: 22x14 tiles on a 16x16 grid.
+  world: { width: 352, height: 224 },
+  arena: { cx: 176, cy: 120, radius: 96 },
   player: {
-    startX: 450,
-    startY: 668,
+    startX: 176,
+    startY: 120,
     maxHp: 100,
-    radius: 14,
-    speed: 252,
-    rollSpeed: 580,
+    radius: 9,
+    speed: 132,
+    rollSpeed: 260,
     rollDuration: 0.32,
-    rollZHeight: 30,
+    rollZHeight: 14,
     iFrameDuration: 0.3,
     rollCooldown: 0.62,
     hitInvulnerability: 0.65,
-    fireInterval: 0.24,
-    boltDamage: 11,
-    boltSpeed: 760,
-    boltRadius: 4.5,
+    fireInterval: 0.22,
+    boltRange: 240,
+    boltDamage: 9,
+    boltSpeed: 460,
+    boltRadius: 3.6,
   },
   boss: {
-    x: 450,
-    y: 450,
-    maxHp: 1620,
-    radius: 48,
-    turretOrbit: 74,
-    turretRadius: 13,
-    contactDamage: 18,
+    x: 176,
+    y: 120,
+    maxHp: 900,
+    radius: 30,
+    turretOrbit: 46,
+    turretRadius: 9,
+    contactDamage: 14,
   },
   patterns: {
     openingDelay: 1.8,
@@ -100,24 +104,24 @@ export const DEFAULT_CONFIG: GameConfig = {
     radial: {
       windup: 0.8,
       rings: 2,
-      ringGap: 0.34,
-      bulletCount: 10,
-      bulletSpeed: 128,
-      bulletRadius: 5.8,
-      bulletDamage: 12,
-      bulletTtl: 5.6,
-      rotationPerVolley: 0.2,
+      ringGap: 0.4,
+      bulletCount: 7,
+      bulletSpeed: 112,
+      bulletRadius: 4.4,
+      bulletDamage: 10,
+      bulletTtl: 4.2,
+      rotationPerVolley: 0.22,
     },
     burst: {
       windup: 0.62,
       volleys: 3,
-      shotsPerVolley: 3,
-      spread: 0.18,
-      volleyGap: 0.16,
-      bulletSpeed: 236,
-      bulletRadius: 5.2,
-      bulletDamage: 13,
-      bulletTtl: 4.6,
+      shotsPerVolley: 2,
+      spread: 0.16,
+      volleyGap: 0.17,
+      bulletSpeed: 188,
+      bulletRadius: 4.2,
+      bulletDamage: 11,
+      bulletTtl: 4.0,
       aimJitter: 0.055,
     },
   },

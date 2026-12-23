@@ -1,5 +1,6 @@
 import type { BossState, Bullet, CombatState, Rng } from "./combatSim";
 import type { GameConfig } from "./config";
+import { mathRandomRng } from "./rng";
 
 export type PatternKind = "radial" | "burst";
 export type PatternPhase = "idle" | "windup" | "firing";
@@ -74,7 +75,7 @@ export function stepTurretPatterns(
   previous: PatternState,
   dt: number,
   config: GameConfig,
-  random: Rng = Math.random,
+  random: Rng = mathRandomRng,
 ): PatternStepResult {
   const events: PatternEvent[] = [];
   if (state.status !== "playing") {

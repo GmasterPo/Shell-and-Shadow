@@ -41,24 +41,25 @@ Movement and attack are independent and support two-finger multitouch.
 ```
 src/app/          Next.js app shell, layout, global styles
 src/components/   GameCanvas: input -> simulation -> renderer orchestration and HUD
-src/game/         Pure gameplay modules (no DOM / Pixi): rng, combat, enemies, enemyAI,
-                  targeting, roomGenerator, roomSim, loot, items, progression, weekly,
-                  modes, effects, config, inputHandler, pixelArt, PixiRenderer, turretPatterns
+src/game/         Pure gameplay modules (no DOM / Pixi): rng, combat, physics, enemies, enemyAI,
+                  targeting (TargetingSystem), roomGenerator, roomSim, loot, items, progression, weekly,
+                  modes, effects, config, inputHandler, pixelArt (ProceduralAssets), PixiRenderer, turretPatterns
 src/services/     Supabase, telemetry, player save store, weekly challenge, leaderboard
 supabase/         SQL schema, RLS and RPC functions
 tests/            Headless TypeScript checks (run by scripts/run-tests.mjs)
 docs/             Architecture, roadmap, changelog, game design
 ```
 
-`PixiRenderer.ts` is the only file that imports `pixi.js`; it reads state and never writes gameplay state. `pixelArt.ts` builds textures from canvas data without Pixi.
+`PixiRenderer.ts` is the only file that imports `pixi.js`; it reads state and never writes gameplay state. `pixelArt.ts` builds textures from canvas data without Pixi through `ProceduralAssets.build()`. `physics.ts` holds shared collision helpers, `TargetingSystem` owns all target selection, and enemy waves use the injected RNG.
 
 ## Current status
 
-Phase 1 (core combat, controls, rooms) is implemented with automated checks. Phase 2 (data-driven weapons, synergies, evolution, elite mutations, secrets, run upgrades) is next. See [docs/ROADMAP.md](docs/ROADMAP.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/GAME_DESIGN.md](docs/GAME_DESIGN.md) and [docs/CHANGELOG.md](docs/CHANGELOG.md).
+**Milestone 1 (playable combat vertical slice) is implemented** with automated checks: analog joystick + hold-to-fire attack button, `TargetingSystem` closest-valid-enemy auto-aim with continuous fire while moving, independent `physics.ts` collision, injectable RNG for waves and rooms, base stats 100 HP / 140 px/s / 10 damage / 0.35 s / 320 px/s / 350 px range, four core archetypes (Basic, Fast, Ranged, Heavy Grunt), procedural rooms with Open Arena / Cover Hallway / Central Pit / Staggered Cover (plus Corner Cover) on a 22×14 grid of 16×16 px tiles, PixiRenderer + ProceduralAssets, room lock → wave → clear → unlock → transition, death and restart. Phase 2 (data-driven weapons, synergies, evolution, elite mutations, secrets, run upgrades) is next. See [docs/ROADMAP.md](docs/ROADMAP.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/GAME_DESIGN.md](docs/GAME_DESIGN.md) and [docs/CHANGELOG.md](docs/CHANGELOG.md).
 
 Known limits:
 
 - No sign-in UI yet, so cloud save sync and weekly leaderboard submissions stay local/queued unless an authenticated Supabase session exists.
-- Touch controls and rendering are not yet verified in a real Android Capacitor WebView.
-- New enemy kinds (`charger`, `bloater`) currently reuse existing grunt/spitter pixel art with a tint and scale until dedicated sprites are drawn.
-- Clouds previews without WebGL cannot render the Pixi canvas.
+- Touch controls, multitouch and 60 FPS performance have **not** been tested on a real Android device in this workspace.
+- Enemy kinds reuse the grunt/spitter pixel-art families with behavior-driven tint, scale and telegraph glows until dedicated sprites are drawn.
+- Cloud previews without WebGL cannot render the Pixi canvas.
+- The 16×16 tile request is met as 22×14 tiles at 16×16 pixels (existing grid kept to preserve working art/collision).

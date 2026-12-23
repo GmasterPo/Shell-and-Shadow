@@ -12,16 +12,17 @@ GameCanvas.tsx (single requestAnimationFrame loop, HUD, overlays, save/loot call
         │
         ▼
 stepRoomCombat() ── roomSim.ts  (pure state machine, dt-based)
-   ├─ targeting.ts        findClosestValidTarget(), aimDirection()
+   ├─ targeting.ts        TargetingSystem: findClosestValidTarget(), aimDirection(), isTargetValid()
    ├─ combat.ts           resolveDamage(), statuses, knockback
-   ├─ enemyAI.ts          behavior engines: chase / ranged / charger / area
-   ├─ enemies.ts          data-driven EnemyDef catalog + EnemyState factory
-   ├─ roomGenerator.ts    pure rooms, doors, props, dungeon
+   ├─ physics.ts          pointInRect(), circleIntersectsRect(), circlesOverlap(), moveCircleWithSolids()
+   ├─ enemyAI.ts          behavior engines: chase / evasive / ranged / charger / area
+   ├─ enemies.ts          data-driven EnemyDef catalog + EnemyState factory + RNG wave plans
+   ├─ roomGenerator.ts    pure rooms, doors, props, dungeon (uses physics helpers)
    ├─ turretPatterns.ts   Warden radial/burst patterns
-   └─ rng.ts              injectable Rng streams
+   └─ rng.ts              injectable Rng streams (Math.random for Story/Endless, Mulberry32 seeds)
         │  RoomCombatState + events
         ▼
-PixiRenderer.ts (only pixi.js importer; reads state, draws 480×270 virtual space)
+PixiRenderer.ts (only pixi.js importer; reads state, builds textures via ProceduralAssets, draws 480×270 virtual space)
         │
         ▼
 Canvas + React HUD (GameCanvas.tsx, globals.css)
@@ -43,15 +44,16 @@ Progression and services sit beside the loop:
 | --- | --- |
 | `rng.ts` | FNV-1a seed hash, Mulberry32, streams (`float`, `int`, `chance`, `pick`, `shuffle`), mode RNG selection, per-floor weekly streams |
 | `config.ts` | `GameConfig` defaults and validated remote overrides (player speed, bolt stats, crit, knockback, boss and patterns) |
-| `roomGenerator.ts` | 22×14 grid of 16px tiles, `TileType` (FLOOR, WALL_TOP, WALL_FRONT, PIT, DOOR), north wall two-row rule, 5 curated templates, doors/triggers/locks, collision-aware props, enemy spawn points, 2×2 dungeon |
+| `physics.ts` | Pure collision: rect/circle tests, squared-distance circle overlap, axis-separated movement against solids with bounds clamping; no gameplay state imports |
+| `roomGenerator.ts` | 22×14 grid of 16px tiles (interpretation of "16×16 tile grid"), `TileType` (FLOOR, WALL_TOP, WALL_FRONT, PIT, DOOR), north wall two-row rule, 5 templates (Open Arena, Cover Hallway, Central Pit, Staggered Cover, Corner Cover), doors/triggers/locks, procedural collision-aware barrels/crates/pillars/tables, navigation-safe spawn points, 2×2 dungeon; re-exports `physics.ts` rect helpers |
 | `roomSim.ts` | Authoritative room state: player movement, roll i-frames/fake Z, cover/pits/barrels/tables, doors and lockdown, wave spawning, auto-aim attack, projectile movement/collision, enemy loop, Warden patterns, room clear and run end |
 | `combat.ts` | Damage resolution (`base × modifiers × crit`), burn/poison/shock/freeze statuses with CC immunity, knockback impulse/decay |
-| `targeting.ts` | Deterministic nearest valid target in weapon range using squared distance; tie-break by lowest id; ignores dead, spawning, despawning and non-targetable foes |
-| `enemies.ts` | Data-driven `EnemyDef` entries (grunt, spitter, charger, bloater), `createEnemyState`, deterministic wave plans |
-| `enemyAI.ts` | Pure behavior engine: chase, ranged orbit + orb fire, charger windup/dash/recover, bloater fuse/blast; freeze pauses timers |
+| `targeting.ts` | `TargetingSystem`: deterministic nearest valid target in weapon range using squared distance; range measured to target edge; tie-break by lowest id; ignores dead, spawning, despawning and non-targetable foes |
+| `enemies.ts` | Data-driven `EnemyDef` entries (Basic grunt, Fast grunt, Ranged grunt, Heavy grunt, charger, bloater), `createEnemyState`, `WAVE_PLANS`, `wavePlanFor(seed, roomId, rng?)` drawn from injected RNG |
+| `enemyAI.ts` | Pure behavior engine: chase, evasive weaving approach, ranged orbit + orb fire, charger windup/dash/recover, area fuse/blast; freeze pauses timers |
 | `inputHandler.ts` | Anchored lower-left joystick + lower-right attack button, per-pointer ownership, dead zone, normalized analog vector, flick/swipe/keyboard roll, attack held boolean |
-| `pixelArt.ts` | Procedural pixel-art textures drawn to offscreen canvases (no Pixi import) |
-| `PixiRenderer.ts` | WebGL stage, integer scaling, Y-sorted world layer, fake-height lift containers, pooled sprites, telegraphs, effects, controls drawing |
+| `pixelArt.ts` | `ProceduralAssets.build()`: procedural pixel-art textures drawn to offscreen canvases (no Pixi import) |
+| `PixiRenderer.ts` | WebGL stage, nearest-neighbor scaling without antialiasing, integer 480×270 virtual resolution, Y-sorted world layer by foot position, fake-height lift containers, pooled sprites, behavior-driven enemy sprites/telegraphs, effects, controls drawing |
 | `effects.ts` | Bounded spark/ring/glow lists (render-only random visuals) |
 | `progression.ts` | Five save categories, legacy migration, category-time merge, upgrades, mode bonuses, run records |
 | `loot.ts` | Loot candidates, chest rewards, weekly pool substitution, reward application |
@@ -61,7 +63,7 @@ Progression and services sit beside the loop:
 
 1. `requestAnimationFrame` computes clamped `dt` (max 33 ms; simulation clamps to 50 ms).
 2. `InputHandler.getSnapshot()` returns normalized `moveX/moveY` and `attackHeld`.
-3. `stepRoomCombat` copies the state, decays timers, handles roll/movement, fires if `attack && fireTimer <= 0 && valid target`, ticks statuses and enemy AI, resolves bullets, clears rooms and advances/flags victory or defeat.
+3. `stepRoomCombat` copies the state, decays timers, handles roll/movement through `moveCircleWithSolids`, fires if `attack && fireTimer <= 0` at the `TargetingSystem` nearest valid target, ticks statuses and enemy AI, resolves bullets, locks/spawns/clears rooms (wave plans drawn from the injected RNG) and flags victory or defeat.
 4. `GameCanvas` converts events into visual effects, telemetry, chest loot and mode/floor transitions.
 5. `PixiRenderer.render()` reads the new state, updates sprites, telegraphs, effects and control visuals, and draws one frame.
 6. HUD state updates at ~15 Hz (66 ms), not every frame.
@@ -72,7 +74,7 @@ Progression and services sit beside the loop:
 - Pixel textures are generated once and reused; sprites are pooled for bullets, glows and effects.
 - World actors share one `sortableChildren` container and set `zIndex` to the ground footprint bottom. Fake height (`z`, roll arc, spawn rise, hit hop) moves only lift containers; shadows stay on the ground.
 - Touch controls are drawn on a stage-level overlay layer in backing pixels from CSS-pixel visuals.
-- New enemy kinds reuse existing sprite families with tint/scale/telegraph glows until dedicated pixel art is added.
+- Enemy sprite family, tint, scale and telegraphs derive from `ENEMY_DEFS` behavior (`chase`, `evasive`, `ranged`, `charger`, `area`) instead of hardcoded kind checks. Dedicated pixel art per new archetype is still pending.
 
 ## Save and cloud architecture
 
@@ -95,13 +97,14 @@ Progression and services sit beside the loop:
 - Modes: Story, Endless and Weekly Tower wired through one loop; floors and weekly stage logging.
 - Progression/save: five-category v2 save, legacy migration, merging, upgrades with mode isolation, currency/token records.
 - Weekly/Supabase: schema, RLS, RPCs, challenge fetch, local queue/fallback, validation helpers.
-- Automated checks: 151 assertions via `npm test` (RNG, rooms, collision, combat, AI, saves, weekly fairness, touch controls).
+- Automated checks: 201 assertions via `npm test` (RNG, rooms, BFS navigation, collision/physics, combat, AI, Milestone 1 room loop/death/restart, saves, weekly fairness, touch controls).
 
 ### Incomplete
 
-- Phase 1 combat architecture: damage/crit/status/knockback and enemy AI are modular, but projectile movement/collision still lives inside `roomSim.ts`; `combatSim.ts` is a legacy boss-only simulation kept for type/roll helpers.
-- Enemy behaviors: chase, ranged, charger and area are implemented; defensive/evasive behaviors and elite mutations are not.
-- New enemy kinds reuse grunt/spitter pixel art with tint/scale; dedicated sprites and distinct death effects are pending.
+- Milestone 1 architecture: `TargetingSystem`, `physics.ts`, `ProceduralAssets`, data-driven enemies and injected-RNG wave spawning are in place. Projectile movement/collision still lives inside `roomSim.ts`; `combatSim.ts` is a legacy boss-only simulation kept for type/roll helpers and now uses `resolveDamage` and `TargetingSystem`.
+- Enemy behaviors: chase, evasive, ranged, charger and area are implemented; defensive behavior and elite mutations are not.
+- New enemy kinds reuse grunt/spitter pixel art with behavior-driven tint/scale/glow; dedicated sprites and distinct death effects are pending.
+- Real Android device touch/multitouch/60 FPS testing has not been done; cloud preview has no WebGL.
 - HUD/visuals for status effects beyond tint/glow; no dedicated boss-room/status documentation UI.
 
 ### Missing (later phases)
@@ -125,7 +128,7 @@ Progression and services sit beside the loop:
 
 | Conflict | Resolution |
 | --- | --- |
-| Master prompt asks for a 16×16 tile grid; existing rooms use 22×14 tiles at 16px with matching pixel art, renderer and collision | **Keep 22×14** to preserve working gameplay and visuals. Documented; changing it would require regenerating art, templates and collision tests. |
+| Milestone 1 prompt asks for a 16×16 tile grid; existing rooms use 22×14 tiles at 16px with matching pixel art, renderer and collision | **Keep 22×14 tiles of 16×16 px** as the interpretation of "16x16 tile grid"; changing the room dimensions would require regenerating art, templates and collision tests. |
 | Proposed `src/core`, `src/combat`, `src/enemies` folders vs flat `src/game` | Keep existing flat layout and re-exports; enforce the same separation rules. Move only when a module is actually split. |
 | Existing weekly RPC/save v2 schema | Preserve and extend with versioned migrations; do not replace tables or change checksum rules without updating TS + SQL together. |
 | Existing four-room Story run vs new sequential story stages | Story keeps its 4-room Warden run for now; stage expansion is planned in Phase 4 with mode-isolated saves. |

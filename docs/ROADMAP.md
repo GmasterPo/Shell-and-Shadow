@@ -14,13 +14,14 @@ Priority order: core combat and controls → weapons/synergies/evolution → eli
 - [x] Room lockdown, enemy waves, clear/unlock, barriers, barrels, flip-able tables
 - [x] Reusable damage system: critical hits, modifiers, knockback (`combat.ts`)
 - [x] Status effect foundation: burn, poison, shock, freeze, CC immunity
-- [x] Data-driven enemy catalog and behavior engine: chase, ranged, charger, area (`enemies.ts`, `enemyAI.ts`)
+- [x] Milestone 1 vertical slice: 100 HP / 140 px/s / 10 dmg / 0.35 s / 320 px/s / 350 px tuning, four core archetypes (Basic, Fast, Ranged, Heavy Grunt), `TargetingSystem`, independent `physics.ts`, `ProceduralAssets`, RNG-driven wave selection, death and restart checks (`tests/milestone1.test.ts`)
+- [x] Data-driven enemy catalog and behavior engine: chase, evasive, ranged, charger, area (`enemies.ts`, `enemyAI.ts`)
 - [x] Boss attack patterns (Warden radial rings and aimed bursts)
 - [x] PixiJS v8 renderer, 480×270 integer scaling, Y-sort, fake height, pooled sprites, effects
 - [x] Automated checks for RNG, rooms, collision, combat, AI, saves, weekly fairness and controls
 - [~] Projectile movement and collision are still inside `roomSim.ts`; extract into a pure projectile module when weapon variety grows
-- [~] Dedicated pixel art for charger/bloater and enemy status visuals (tint/glow placeholders now)
-- [ ] Defensive and evasive enemy behavior types
+- [~] Dedicated pixel art for fast_grunt/heavy_grunt/charger/bloater and enemy status visuals (behavior-driven tint/scale/glow placeholders now)
+- [x] Evasive enemy behavior (Fast Grunt weaving approach)
 - [ ] Split oversized `roomSim.ts` into cohesive pure modules without behavior changes
 
 ## Phase 2 — Run variety and signature gameplay (VERY HIGH) — next
@@ -73,7 +74,7 @@ Priority order: core combat and controls → weapons/synergies/evolution → eli
 
 - [x] Repository docs: README, AGENTS, ARCHITECTURE, ROADMAP, CHANGELOG, GAME_DESIGN
 - [x] Dependency-free test runner (`npm test`)
-- [ ] Android Capacitor WebView touch/performance verification
+- [ ] Android Capacitor WebView touch/multitouch/performance verification on a real device (not done yet)
 - [ ] Object pooling/atlas review and frame-time profiling on mobile
 - [ ] Keep docs and this roadmap updated after every completed system
 

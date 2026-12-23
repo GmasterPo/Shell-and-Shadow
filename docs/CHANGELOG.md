@@ -1,5 +1,29 @@
 # Changelog
 
+## 2026-12-23 — Milestone 1: playable combat vertical slice
+
+### Added
+
+- Independent `src/game/physics.ts`: `pointInRect`, `circleIntersectsRect`, `circlesOverlap`, `moveCircleWithSolids`; `roomGenerator.ts` re-exports rect helpers and `roomSim.ts` wraps the move helper.
+- `TargetingSystem` in `src/game/targeting.ts` (`findClosestValidTarget`, `aimDirection`, `isTargetValid`); room and legacy boss simulations now target through it.
+- `ProceduralAssets` in `src/game/pixelArt.ts`; `PixiRenderer` builds textures through `ProceduralAssets.build()`.
+- New archetypes in `enemies.ts`: `fast_grunt` (Fast Grunt, evasive weaving AI) and `heavy_grunt` (Heavy Grunt, charger behavior, 70 HP); names updated to Basic Grunt / Ranged Grunt.
+- Evasive behavior in `enemyAI.ts`; behavior-driven sprite family, tint, scale and telegraphs in `PixiRenderer`.
+- `tests/milestone1.test.ts`: tuning values, `TargetingSystem`, physics helpers, archetypes, injected-RNG wave selection, BFS navigation checks (start, spawns, doors) across templates and dungeon, room lock/wave/clear/unlock/transition, destructible prop, death and fresh restart.
+
+### Changed
+
+- Milestone 1 base tuning in `config.ts`: speed 140, fireInterval 0.35, boltDamage 10, boltSpeed 320, boltRange 350 (maxHp 100); baseline SQL live-config seed speed 140.
+- Room templates display names: Open Arena, Cover Hallway, Central Pit, Staggered Cover (IDs unchanged); Corner Cover kept.
+- `wavePlanFor(seed, roomId, rng?)` draws its plan from the injected RNG; `stepRoomCombat` passes its run RNG into wave spawning. `WAVE_PLANS` updated so all four core archetypes appear.
+- Legacy `combatSim.ts` boss damage now goes through `resolveDamage` (centralized damage) and its targeting through `TargetingSystem`.
+- `roomSim.ts` shot-count test now checks the configured 0.35 s fire interval over 2 s.
+
+### Verification
+
+- `npm run typecheck`, `npm test` (201 checks), `npm run build` pass.
+- Not verified: real Android device touch/multitouch/60 FPS performance; cloud preview has no WebGL.
+
 ## 2026-12-23 — Repository audit, docs, Phase 1 combat foundation
 
 ### Added

@@ -5,19 +5,20 @@ This document tracks the designed game systems. Items marked *(planned)* are not
 ## Core combat loop
 
 - **Movement:** lower-left analog joystick (360°, analog intensity, 15% dead zone, normalized diagonals) or WASD/arrows. Player can move while firing and while rolling.
-- **Attack:** hold the lower-right ATTACK button (or `J`). Every cycle the game finds the closest valid enemy in weapon range, fires toward it and resets the weapon cooldown. No target means no shot and no cooldown cost. Release stops new shots immediately.
+- **Attack:** hold the lower-right ATTACK button (or `J`). Every cycle `TargetingSystem` finds the closest valid enemy in weapon range, fires toward it and resets the weapon cooldown. Targets are reassessed each cycle and switch when the current target dies, becomes invalid or leaves range. No target means no shot and no cooldown cost. Release stops new shots immediately. Moving never stops because of attacking.
 - **Roll:** flick the joystick, swipe the right side of the screen, or Space/Shift. Grants brief invulnerability and a fake-height arc; can flip tables.
-- **Range & aim:** weapon range is measured to the target edge (`player.boltRange`, default 240). Current weapon fires one bolt per cycle at `fireInterval` (0.22s), speed 460, damage 9, radius 3.6.
+- **Targeting:** handled only by `TargetingSystem` (`src/game/targeting.ts`), never inside input or player state.
+- **Milestone 1 base stats (all configurable in `config.ts`):** 100 HP, 140 px/sec move speed, 10 damage, 0.35 s fire interval, 320 px/sec projectile speed, 350 px weapon range (measured to the target edge). Bolt radius 3.6.
 - **Crits:** 10% chance, ×1.6 damage by default (config-driven, RNG through the mode stream).
 - **Knockback:** hits apply a small decaying impulse (28 units/s) to enemies; the Warden is immovable.
 - **Status effects (engine ready):** burn/poison deal continuous damage, shock slows, freeze stops movement/AI; freeze respects crowd-control immunity.
 
 ## Rooms and environment
 
-- 22×14 tiles at 16px in a 480 × 270 virtual view (north wall uses WALL_TOP above WALL_FRONT). *(Conflict note: master architecture said 16×16 tiles; current grid kept to preserve working art/collision.)*
+- 22×14 tiles at 16px in a 480 × 270 virtual view (north wall uses WALL_TOP above WALL_FRONT). *(Interpretation note: the Milestone 1 prompt says "16x16 tile grid"; the existing game uses a 22×14 room grid with 16×16 pixel tiles, kept to preserve working art, collision and renderer.)*
 - Tile types: FLOOR, WALL_TOP, WALL_FRONT, PIT, DOOR. Pits block movement but not projectiles; bridges restore floor over pits.
-- Curated templates: Open Arena (corner pillars), Twin Cover Hallway (flip-able tables), Pit and Bridges, Staggered Crates, Corner Cover.
-- Props: pillars (cover), crates (cover), tables (flip under roll), barrels (destructible). Template and procedural props stay clear of doorways, spawn points and the player start.
+- Curated templates: Open Arena (`open-arena`, corner pillars), Cover Hallway (`twin-hallway`, flip-able tables), Central Pit (`pit-bridges`), Staggered Cover (`staggered-crates`), plus Corner Cover (`corner-cover`).
+- Props: pillars, crates, barrels and tables are placed procedurally per template and seed; crates/pillars/tables give cover, tables flip under roll, barrels are destructible. Placement avoids doorways, spawn points, the player start and keeps every room navigable (checked by BFS tests).
 - Doors lock on room entry and unlock when every enemy (or the Warden) is defeated; crossing into an uncleared room spawns its wave. Boss room adds the Hollow Warden plus two grunt escorts.
 
 ## Enemies
@@ -26,13 +27,16 @@ All stats and behaviors live in `ENEMY_DEFS` (`enemies.ts`); behavior code lives
 
 | Enemy | Behavior | Notes |
 | --- | --- | --- |
-| Grunt | Chase | Melee pursuit, contact damage 8, 26 HP |
-| Spitter | Ranged | Keeps 70–120 distance, strafes, fires aimed orbs (8 dmg), 20 HP |
-| Charger | Charger | Waits in range (≤130), 0.5s amber wind-up, 0.36s dash at 210 speed (14 dmg), 1.2s recovery; 32 HP |
-| Bloater | Area | Approaches, lights a 0.8s fuse within 46 units, explodes in a 44-unit blast (16 dmg) and dies; 28 HP |
+| Basic Grunt (`grunt`) | Chase | Straight pursuit, contact damage 8, 26 HP, speed 48 |
+| Fast Grunt (`fast_grunt`) | Evasive | Weaving fast approach, contact damage 6, 16 HP, speed 86; light cyan tint, smaller sprite |
+| Ranged Grunt (`spitter`) | Ranged | Keeps 70–120 distance, strafes, fires aimed orbs (8 dmg), 20 HP |
+| Heavy Grunt (`heavy_grunt`) | Charger | Slow tank (70 HP, speed 28); charges in range (≤115), 0.8 s wind-up, 0.5 s dash at 155 speed (18 dmg), 1.6 s recovery; larger red-tinted sprite |
+| Charger (`charger`) | Charger | Range ≤130, 0.5 s wind-up, 0.36 s dash at 210 speed (14 dmg), 1.2 s recovery; 32 HP |
+| Bloater (`bloater`) | Area | 0.8 s fuse within 46 units, 44-unit blast (16 dmg); 28 HP |
 | Hollow Warden | Boss patterns | 900 HP, radial ring volleys and aimed burst volleys from two orbiting turrets |
 
-- Wave plan per room is selected deterministically from the run seed + room id without consuming combat RNG draws.
+- Wave plans live in `WAVE_PLANS` and are drawn with the injected RNG passed into `stepRoomCombat` (seeded for practice/Weekly runs, `Math.random` for Story/Endless). The four Milestone 1 archetypes each appear in core plans; charger and bloater remain in extra plans.
+- Rendering derives sprite family, tint, scale and telegraphs (ranged charge glow, charger wind-up, area fuse) from `ENEMY_DEFS` behavior.
 - Elite mutations *(planned)*: randomized, data-driven, combinable (speed, attack speed, split, explosive death, regen, armor, summon, teleport, resistance, enrage), readable indicators and better rewards.
 
 ## Weapons *(planned Phase 2)*

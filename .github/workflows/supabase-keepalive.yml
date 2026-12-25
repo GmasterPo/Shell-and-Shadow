@@ -20,8 +20,7 @@ jobs:
         run: |
           status=$(curl -sS -o /dev/null -w "%{http_code}" \
             "${SUPABASE_URL}/rest/v1/" \
-            -H "apikey: ${SUPABASE_ANON_KEY}" \
-            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}")
+            -H "apikey: ${SUPABASE_ANON_KEY}")
           echo "HTTP status: ${status}"
           if [ "${status}" != "200" ]; then
             echo "Supabase keep-alive failed: expected HTTP 200, got ${status}"
